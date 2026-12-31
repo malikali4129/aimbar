@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.5
+
+### Better
+
+- **Start with Windows** now registers a zero-delay per-user Logon Scheduled Task (with above-normal startup priority, battery support, and no time limit) so Aimbar loads immediately at sign-in instead of waiting for Explorer's `Run` startup delay.
+- Existing `HKCU\...\Run\Aimbar` startup entries are upgraded automatically without duplicating launches, and turning off autostart or uninstalling removes both cleanly (with automatic fallback to `Run` if Task Scheduler is restricted).
+
 ## 0.7.4
 
 ### New

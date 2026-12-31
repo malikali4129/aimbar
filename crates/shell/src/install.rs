@@ -23,6 +23,153 @@ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's switch for it.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Aimbar";
+const TASK: &str = APP;
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        let esc = match ch {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\'' => "&apos;",
+            _ => {
+                out.push(ch);
+                continue;
+            }
+        };
+        out.push_str(esc);
+    }
+    out
+}
+fn xml_unescape(s: &str) -> String {
+    s.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+fn current_user() -> String {
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    if user.is_empty() {
+        return user;
+    }
+    let domain = std::env::var("USERDOMAIN").unwrap_or_default();
+    if domain.is_empty() {
+        user
+    } else {
+        format!("{domain}\\{user}")
+    }
+}
+fn task_xml(target: &Path, user: &str) -> String {
+    let cmd = xml_escape(&target.to_string_lossy());
+    let u = xml_escape(user);
+    let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).map(|p| format!("\n      <WorkingDirectory>{}</WorkingDirectory>", xml_escape(&p.to_string_lossy()))).unwrap_or_default();
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{u}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{u}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>false</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{cmd}</Command>{dir}
+    </Exec>
+  </Actions>
+</Task>
+"#
+    )
+}
+fn decode_output(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let u16s: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        String::from_utf16_lossy(&u16s)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+fn task_command(xml: &str) -> Option<String> {
+    if let (Some(a), Some(b)) = (xml.find("<Settings>"), xml.find("</Settings>")) {
+        if xml[a..b].contains("<Enabled>false</Enabled>") {
+            return None;
+        }
+    }
+    let start = xml.find("<Command>")? + "<Command>".len();
+    let end = start + xml[start..].find("</Command>")?;
+    let raw = xml_unescape(xml[start..end].trim());
+    let cleaned = raw.trim().trim_matches('"').to_string();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+fn schtasks() -> Command {
+    let mut cmd = Command::new(util::system("schtasks.exe"));
+    cmd.stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0);
+    cmd
+}
+fn query_task() -> Option<String> {
+    let out = schtasks().args(["/Query", "/TN", TASK, "/XML"]).output().ok()?;
+    out.status.success().then(|| task_command(&decode_output(&out.stdout))).flatten()
+}
+fn create_task(target: &Path) -> bool {
+    let user = current_user();
+    if user.is_empty() {
+        return false;
+    }
+    let xml = task_xml(target, &user);
+    let mut bytes = Vec::with_capacity(2 + xml.len() * 2);
+    bytes.extend_from_slice(&[0xFF, 0xFE]);
+    for u in xml.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    let tmp = std::env::temp_dir().join(format!("aimbar-task-{}.xml", std::process::id()));
+    if std::fs::write(&tmp, bytes).is_err() {
+        return false;
+    }
+    let ok = schtasks().args(["/Create", "/TN", TASK, "/XML"]).arg(&tmp).arg("/F").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let _ = std::fs::remove_file(&tmp);
+    ok
+}
+fn delete_task() {
+    let _ = schtasks().args(["/Delete", "/TN", TASK, "/F"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+fn enable_autostart_for(target: &Path) -> Done {
+    util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
+    if create_task(target) {
+        util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+        Ok(())
+    } else {
+        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", target.display()))
+    }
+}
+fn run_entry_valid() -> Option<PathBuf> {
+    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
+    if off {
+        return None;
+    }
+    let entry = util::reg_text(HKEY_CURRENT_USER, RUN, APP)?;
+    let there = |p: &str| Path::new(p).is_file();
+    let path = smooth_core::removal::split(&entry, there).0;
+    there(&path).then(|| PathBuf::from(path))
+}
 
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
@@ -37,21 +184,29 @@ fn starts(entry: &str) -> bool {
     there(&smooth_core::removal::split(entry, there).0)
 }
 pub fn autostart() -> bool {
-    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|e| starts(&e))
+    query_task().is_some_and(|c| Path::new(&c).is_file()) || run_entry_valid().is_some()
 }
-/// The copy that was to start with Windows is gone or lies elsewhere now: then it is this one. Another copy that is
-/// still there was chosen, and stays.
+/// The copy that was to start with Windows is gone or lies elsewhere now: then it is this one.
+/// Also upgrades legacy `Run` entries to a zero-delay Scheduled Task without changing which copy runs.
 pub fn mend_autostart() {
-    if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|e| !starts(&e)) {
-        let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()));
+    if let Some(cmd) = query_task() {
+        if !Path::new(&cmd).is_file() {
+            let _ = enable_autostart_for(&exe());
+        }
+    } else if let Some(valid_target) = run_entry_valid() {
+        if create_task(&valid_target) {
+            util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+        }
+    } else if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|e| !starts(&e)) {
+        let _ = enable_autostart_for(&exe());
     }
 }
 pub fn set_autostart(on: bool) -> Done {
-    util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        enable_autostart_for(&exe())
     } else {
+        delete_task();
+        util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
         Ok(())
     }
@@ -114,8 +269,7 @@ pub fn install_files(elevate_on_deny: bool) -> Done {
         for (k, v) in [("EstimatedSize", size), ("NoModify", 1), ("NoRepair", 1)] {
             util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, k, v)?;
         }
-        util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
+        enable_autostart_for(&to)?;
         Ok(())
     };
     match run() {
@@ -166,8 +320,8 @@ pub fn install() -> Done {
     }
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
+        if autostart() {
+            enable_autostart_for(&to)?;
         }
         launch_installed()?;
     }
@@ -377,8 +531,27 @@ pub fn claude_line() {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy, starts};
+    use super::{copy, starts, task_command, task_xml};
     use std::path::Path;
+
+    #[test]
+    fn task_xml_escapes_and_round_trips_command() {
+        let path = Path::new(r"C:\Users\Ali & Team\AppData\Local\Programs\Aimbar\aimbar.exe");
+        let xml = task_xml(path, r"MYPC\Ali & Team");
+        assert!(xml.contains("<LogonTrigger>"));
+        assert!(xml.contains("<UserId>MYPC\\Ali &amp; Team</UserId>"));
+        assert!(xml.contains("<Priority>4</Priority>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        assert!(xml.contains("<Command>C:\\Users\\Ali &amp; Team\\AppData\\Local\\Programs\\Aimbar\\aimbar.exe</Command>"));
+        assert_eq!(task_command(&xml).as_deref(), Some(r"C:\Users\Ali & Team\AppData\Local\Programs\Aimbar\aimbar.exe"));
+    }
+    #[test]
+    fn disabled_task_is_ignored() {
+        let xml =
+            task_xml(Path::new(r"C:\Apps\aimbar.exe"), r"PC\User").replace("<Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>", "<Settings>\n    <Enabled>false</Enabled>");
+        assert_eq!(task_command(&xml), None);
+    }
 
     #[test]
     fn notices_that_the_copy_to_start_is_gone() {

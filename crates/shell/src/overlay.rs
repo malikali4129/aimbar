@@ -259,7 +259,7 @@ pub struct Overlay {
     pub corner_hovered: bool,
     style: GlassStyle,
     wall: Option<Layer>,
-    lens: Lens,
+    lens: [Lens; 3],
     thumbs: Thumbs,
     thumbs_at: Option<Instant>,
     thumbs_clear_at: Option<Instant>,
@@ -365,7 +365,7 @@ impl Overlay {
             corner_hovered: false,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st), edge.inward(-1.0))?,
             wall: None,
-            lens: Lens::new(gfx)?,
+            lens: [Lens::new(gfx)?, Lens::new(gfx)?, Lens::new(gfx)?],
             thumbs: Thumbs::new(show),
             thumbs_at: None,
             thumbs_clear_at: None,
@@ -408,11 +408,27 @@ impl Overlay {
         }
         Ok(o)
     }
+    fn lens_of(&self, i: Island) -> &Lens {
+        match i {
+            Island::Pinned => &self.lens[1],
+            Island::Start => &self.lens[2],
+            _ => &self.lens[0],
+        }
+    }
     /// Where the icon of an app rests, in pixels of the desktop.
     pub fn icon(&self, id: &str) -> Option<[i16; 4]> {
-        let bar = self.surface(Slot::Bar(Island::Apps)).filter(|_| self.side.shows(Island::Apps))?;
-        let r = bar.page.out.sprites.iter().find(|s| s.key == id)?.r.offset(bar.rect.x, bar.rect.y);
-        pixels(r, self.scale, (self.m.x, self.m.y))
+        for i in [Island::Apps, Island::Pinned, Island::Start] {
+            if !self.side.shows(i) {
+                continue;
+            }
+            if let Some(bar) = self.surface(Slot::Bar(i)) {
+                if let Some(s) = bar.page.out.sprites.iter().find(|s| s.key == id) {
+                    let r = s.r.offset(bar.rect.x, bar.rect.y);
+                    return pixels(r, self.scale, (self.m.x, self.m.y));
+                }
+            }
+        }
+        None
     }
     /// How strong the shadows are, and how round.
     fn shadow(st: &State) -> (f32, f32) {
@@ -474,7 +490,7 @@ impl Overlay {
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st), self.edge.inward(-1.0))?;
         self.feel(st)?;
         let mut done = Ok(());
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens[0] };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.note, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             // As in `refresh`, one that fails does not keep the others from it.
             done = done.and(s.redo(&cx, &self.style));
@@ -689,7 +705,6 @@ impl Overlay {
             Some(Shape { rect: px(r, scale), radius: views::radius(st, &What::Island(i), (r.w, r.h)) * scale })
         };
         let source_was = panel.as_ref().and_then(|p| source(&p.what, &self.bar));
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         let size = (self.m.w as f32, self.m.h as f32);
         let first = self.bar.is_empty();
         let unseen = std::mem::take(&mut self.unseen);
@@ -705,6 +720,7 @@ impl Overlay {
         let mut shut = false;
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
+            let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: self.lens_of(*i) };
             let what = panel.as_ref().map(|p| &p.what).filter(|_| grown.is_some_and(|(owner, _)| owner == *i)).cloned().unwrap_or(What::Island(*i));
             match old.iter().position(|b| b.0 == *i) {
                 Some(k) => {
@@ -729,7 +745,7 @@ impl Overlay {
                                 self.bars.Children()?.InsertAtTop(&c.visual)?;
                             }
                         }
-                        if *i == Island::Apps {
+                        if *i == Island::Apps || *i == Island::Start {
                             s.page.turn(&cx, panel.as_ref().is_some_and(|p| p.what == What::Start))?;
                         }
                         painted
@@ -787,14 +803,16 @@ impl Overlay {
         if first {
             self.carry(st, motion, None, |i| self.side.shows(i).then_some(true));
         }
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens[0] };
 
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         let floating =
             |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet).map(|p| Panel { from: layout::anchored(&p.what, p.from, &places), ..p });
-        let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
         let at_bar = st.cfg.switcher.place == SwitcherAt::Bar && panel.as_ref().is_some_and(|p| p.what == What::Switcher);
-        let rect_of = |p: &Panel| place_of(st, &sh, cx.ctx, p, apps);
+        let rect_of = |p: &Panel| {
+            let apps = places.iter().find(|(k, r)| k.has_icons() && st.cfg.bar.magnify && r.contains(p.from.cx(), p.from.cy())).map(|(_, r)| *r);
+            place_of(st, &sh, cx.ctx, p, apps)
+        };
         // Start itself stays in the bar or the popover. Its folder gets the sheet above it.
         let mut sheet = floating(&panel, true);
         let mut folder_icon = None;
@@ -979,7 +997,7 @@ impl Overlay {
         let (r, by) = layout::aside(self.ctx, (s.rect.w, s.rect.h), by);
         if r != s.rect {
             let what = s.what.clone();
-            let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+            let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens[0] };
             let _ = s.update(&cx, &what, r, 0, None);
             self.mask(st);
         }
@@ -1007,7 +1025,7 @@ impl Overlay {
         if cargo.is_none() && self.cargo.is_none() && self.target.is_none() {
             return Ok(());
         }
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens[0] };
         let size = (self.m.w as f32, self.m.h as f32);
         let card = cargo.and_then(|c| Some((What::Carried(c.win), self.carried(c)?)));
         match (self.cargo.as_mut(), &card) {
@@ -1253,7 +1271,12 @@ impl Overlay {
     }
     /// Do something to a surface that may paint.
     pub fn with<R>(&mut self, st: &State, motion: Motion, s: Slot, f: impl FnOnce(&Cx, &mut Surface) -> R) -> Option<R> {
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let lens = match s {
+            Slot::Bar(Island::Pinned) => &self.lens[1],
+            Slot::Bar(Island::Start) => &self.lens[2],
+            _ => &self.lens[0],
+        };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens };
         let surface = match s {
             Slot::Menu => self.menu.as_mut(),
             Slot::Note => self.note.as_mut(),
@@ -1335,16 +1358,16 @@ impl Overlay {
         self.island(Island::Pill).unwrap_or_else(|| self.edge.place((self.ctx.w, self.ctx.h), nothing))
     }
 
-    /// The pointer is over the apps, there on the screen in units of the interface, or no longer.
-    pub fn magnify(&self, at: Option<(f32, f32)>, motion: Motion) {
+    /// The pointer is over an icon-bearing island, there on the screen in units of the interface, or no longer.
+    pub fn magnify(&self, i: Island, at: Option<(f32, f32)>, motion: Motion) {
         if let Some(at) = at {
-            self.lens_to(at);
+            self.lens_to(i, at);
         }
-        let _ = self.lens.strength(at.is_some() as u8 as f32, motion.popover());
+        let _ = self.lens_of(i).strength(at.is_some() as u8 as f32, motion.popover());
     }
-    pub fn lens_to(&self, (x, y): (f32, f32)) {
-        let r = self.island(Island::Apps).unwrap_or_default();
-        let _ = self.lens.follow(self.edge.turn((x - r.x, y - r.y)).0 * self.scale);
+    pub fn lens_to(&self, i: Island, (x, y): (f32, f32)) {
+        let r = self.island(i).unwrap_or_default();
+        let _ = self.lens_of(i).follow(self.edge.turn((x - r.x, y - r.y)).0 * self.scale);
     }
 
     pub fn levels(&self, v: &[f32; 5], time: Duration) {
@@ -1366,7 +1389,6 @@ impl Overlay {
     /// Send islands over the edge (`false`) or bring them back (`true`), in a wave that starts at
     /// `from`, a place along the bar, or ends there. Returns how long the last one is on its way.
     fn carry(&self, st: &State, motion: Motion, from: Option<f32>, which: impl Fn(Island) -> Option<bool>) -> Duration {
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         let x = from.unwrap_or(self.edge.turn((self.ctx.w, self.ctx.h)).0 / 2.0);
         // The pill alone comes out from below itself.
         let far = |s: Seat| if self.alone { 0.0 } else { (s.at - x).max(x - s.end()).max(0.0) };
@@ -1374,6 +1396,7 @@ impl Overlay {
         let (first, last) = list.iter().map(|l| far(self.seat(l.1.rect))).fold((f32::MAX, 0.0f32), |a, f| (a.0.min(f), a.1.max(f)));
         let mut longest = Duration::ZERO;
         for (i, s, c, on) in list {
+            let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: self.lens_of(i) };
             let place = self.seat(s.rect);
             let f = far(place);
             // Gathered under the pointer, from where they spread out.
@@ -1381,7 +1404,7 @@ impl Overlay {
             let near = (1.0 - f / 600.0).max(0.0);
             let _ = if on {
                 let after = motion.wave(f - first);
-                if i == Island::Apps {
+                if i.has_icons() {
                     let _ = s.page.emerge(&cx, x - place.at, after);
                 }
                 // What grows from less swings further, so the place of the pointer stands out.
@@ -1489,7 +1512,7 @@ impl Overlay {
     }
     /// An island rises to meet the pointer.
     pub fn lift(&self, i: Island, up: bool, motion: Motion) {
-        let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && (!up || matches!(s.what, What::Island(_)))) else { return };
+        let Some(s) = self.surface(Slot::Bar(i)).filter(|s| !i.has_icons() && (!up || matches!(s.what, What::Island(_)))) else { return };
         let by = if up && !motion.reduced { (3.0 * self.scale).round() } else { 0.0 };
         let _ = s.glass.lift(self.edge.inward(by), motion.follow());
     }
@@ -1585,9 +1608,9 @@ impl Overlay {
                 self.fading_drags.push((v, Instant::now() + total + Duration::from_millis(220)));
             }
         }
-        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         let spring = Some(smooth_motion::Spring::new(16.5, 0.78));
         for (idx, &(island, r)) in places.iter().enumerate() {
+            let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: self.lens_of(island) };
             let r_px = px(r, self.scale);
             let pull_x = ((from.0 - r_px.cx()) * 0.12).clamp(-64.0 * self.scale, 64.0 * self.scale);
             let pull_y = ((from.1 - r_px.cy()) * 0.08).clamp(-34.0 * self.scale, 34.0 * self.scale);
@@ -1595,7 +1618,7 @@ impl Overlay {
             if let Some((_, c)) = self.carriers.iter().find(|x| x.0 == island) {
                 let _ = c.bloom_in(Away { x: pull_x, y: pull_y, scale: 0.22 }, spring, arrive.saturating_sub(Duration::from_millis(45)), Duration::from_millis(240));
             }
-            if island == Island::Apps {
+            if island.has_icons() {
                 if let Some((_, s)) = self.bar.iter().find(|x| x.0 == island) {
                     let _ = s.page.emerge(&cx, 0.0, arrive);
                 }

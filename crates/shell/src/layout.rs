@@ -19,7 +19,7 @@ pub fn strip(st: &State) -> f32 {
 /// Are there apps the bar of a screen has no room for?
 pub fn more_apps(st: &State, sh: &Shared, mut ctx: Ctx) -> bool {
     islands(st, sh, &mut ctx, None);
-    st.tasks_on(ctx.monitor).len() > ctx.apps
+    bar::app_tasks(st, ctx.monitor).len() > ctx.apps
 }
 /// How far the islands move towards the edge to lie in the middle of the strip, when that is one piece of glass.
 pub fn sink(st: &State) -> f32 {
@@ -49,6 +49,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { long(*ctx, *i) } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed.
     items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
+    items.retain(|i| i.kind != Island::Pinned || i.w > 0.0 || grown.is_some_and(|g| g.0 == Island::Pinned));
     if bar.hide_single_desktop && st.desks.all.len() <= 1 {
         items.retain(|i| i.kind != Island::Desktops);
     }
@@ -57,25 +58,36 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         items.retain(|i| i.kind != Island::Pill);
     }
     // The apps take what the others leave.
-    let always = if bar.recycle_bin { 2.0 } else { 1.0 } * bar::SLOT;
+    let app_tasks = bar::app_tasks(st, ctx.monitor);
+    let n = app_tasks.len();
+    let has_start = bar::apps_has_start(st, n == 0);
+    let apps_empty = !has_start && n == 0 && !bar.recycle_bin;
     let owner = grown.map(|(i, _)| i);
-    let (n, titles) = (st.tasks_on(ctx.monitor).len(), bar::titles(st, *ctx).1);
-    loop {
-        let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
-        let (least, room) = (10.0 + always, width - margin * 2.0 - others - titles);
-        ctx.apps = fit_apps(n, bar::SLOT, least, room);
-        if ctx.apps >= n.min(4) && room >= least {
-            break;
+    if apps_empty && owner != Some(Island::Apps) {
+        items.retain(|i| i.kind != Island::Apps);
+        ctx.apps = 0;
+    } else {
+        let fixed_slots = usize::from(has_start) + usize::from(bar.recycle_bin);
+        let always = fixed_slots as f32 * bar::SLOT;
+        let titles = bar::app_titles_width(st, *ctx);
+        loop {
+            let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
+            let (least, room) = (10.0 + always, width - margin * 2.0 - others - titles);
+            ctx.apps = fit_apps(n, bar::SLOT, least, room);
+            let needed = least + (ctx.apps + usize::from(ctx.apps < n)) as f32 * bar::SLOT;
+            if ctx.apps >= n.min(4) && room >= needed {
+                break;
+            }
+            // Too tight: apps matter more than the widgets, and those furthest from the pill go first. What only is to be
+            // clicked goes after all that is to be read.
+            let rank = |i: Island| (!matches!(i, Island::Tray | Island::Desktops | Island::ShowDesktop | Island::Start | Island::Pinned), from_pill(i));
+            // Keep the island showing an open panel even if its button would no longer fit.
+            let Some(out) = items.iter().map(|i| i.kind).filter(|i| !i.fixed() && Some(*i) != owner).max_by_key(|i| rank(*i)) else { break };
+            items.retain(|i| i.kind != out);
         }
-        // Too tight: apps matter more than the widgets, and those furthest from the pill go first. What only is to be
-        // clicked goes after all that is to be read.
-        let rank = |i: Island| (!matches!(i, Island::Tray | Island::Desktops | Island::ShowDesktop), from_pill(i));
-        // Keep the island showing an open panel even if its button would no longer fit.
-        let Some(out) = items.iter().map(|i| i.kind).filter(|i| !i.fixed() && Some(*i) != owner).max_by_key(|i| rank(*i)) else { break };
-        items.retain(|i| i.kind != out);
-    }
-    for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
-        i.w = long(*ctx, Island::Apps);
+        for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
+            i.w = long(*ctx, Island::Apps);
+        }
     }
     let [left, middle, right] = Bar::ZONES.map(|z| items.iter().filter(|i| bar.zone(i.kind) == Some(z)).copied().collect::<Vec<_>>());
     let mut placed = rows([&left, &middle, &right], width, GAP, margin);
@@ -162,7 +174,14 @@ pub fn anchored(what: &What, from: Rect, places: &[(Island, Rect)]) -> Rect {
 /// Islands that are switched on and find no room on a screen.
 pub fn no_room(st: &State, sh: &Shared, mut ctx: Ctx) -> Vec<Island> {
     let there = islands(st, sh, &mut ctx, None);
-    let empty = |i: Island| (i == Island::Tray && st.cfg.bar.edge.turn(bar::size(st, sh, ctx, i)).0 == 0.0) || (i == Island::Desktops && st.cfg.bar.hide_single_desktop && st.desks.all.len() <= 1);
+    let app_n = bar::app_tasks(st, ctx.monitor).len();
+    let apps_empty = !bar::apps_has_start(st, app_n == 0) && app_n == 0 && !st.cfg.bar.recycle_bin;
+    let empty = |i: Island| {
+        (i == Island::Tray && st.cfg.bar.edge.turn(bar::size(st, sh, ctx, i)).0 == 0.0)
+            || (i == Island::Desktops && st.cfg.bar.hide_single_desktop && st.desks.all.len() <= 1)
+            || (i == Island::Pinned && bar::pinned_tasks(st, ctx.monitor).is_empty())
+            || (i == Island::Apps && apps_empty)
+    };
     st.islands_on(ctx.monitor).filter(|i| !empty(*i) && !there.iter().any(|t| t.0 == *i)).collect()
 }
 /// Where along the bar a pill of that length goes when it comes out without the others: into the middle, or to its end.
@@ -541,6 +560,7 @@ mod tests {
         let sh = shared();
         let mut st = screen(0.0, 0.0).1;
         st.cfg.bar.order = Island::ALL.to_vec();
+        st.tasks = vec![smooth_core::tasks::Task { id: "app".into(), windows: vec![1], ..Default::default() }];
         for (edge, w) in Edge::ALL.iter().flat_map(|e| [1920.0, 1366.0, 1080.0, 800.0].map(|w| (*e, w))) {
             st.cfg.bar.edge = edge;
             let size = edge.turn((w, 900.0));
@@ -724,6 +744,7 @@ mod tests {
         st.cfg.bar.toggle_tray_pin("app:chat:1");
         assert_eq!(no_room(&st, &sh, ctx), [], "an empty group of tray icons does not count");
         st.cfg.bar.order = Island::ALL.to_vec();
+        st.tasks = vec![smooth_core::tasks::Task { id: "app".into(), windows: vec![1], ..Default::default() }];
         let lost = no_room(&st, &sh, screen(800.0, 600.0).0);
         assert!(lost.contains(&Island::Github) && lost.iter().all(|i| !i.fixed() && *i != Island::Tray), "{lost:?}");
     }
@@ -756,5 +777,48 @@ mod tests {
         assert!(no_room(&st, &sh, ctx).is_empty());
         st.desks.all.push(smooth_platform::desks::Desk { id: "2".into(), name: "Work".into() });
         assert!(islands(&st, &sh, &mut ctx, None).iter().any(|(i, _)| *i == Island::Desktops));
+    }
+    #[test]
+    fn separate_start_pinned_and_apps_pills_layout_cleanly() {
+        use smooth_core::tasks::Task;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg.bar.recycle_bin = false;
+        st.cfg.bar.separate(Island::Start, true);
+        st.cfg.bar.separate(Island::Pinned, true);
+
+        // With 2 pinned and 2 unpinned apps, Start, Pinned, and Apps all appear without overlapping.
+        st.tasks = vec![
+            Task { id: "p1".into(), pinned: true, ..Default::default() },
+            Task { id: "p2".into(), pinned: true, ..Default::default() },
+            Task { id: "r1".into(), windows: vec![1], ..Default::default() },
+            Task { id: "r2".into(), windows: vec![2], ..Default::default() },
+        ];
+        let v = islands(&st, &sh, &mut ctx, None);
+        let pos = |k: Island| v.iter().position(|(i, _)| *i == k).unwrap();
+        let (ps, pp, pa) = (pos(Island::Start), pos(Island::Pinned), pos(Island::Apps));
+        assert!(ps < pp && pp < pa, "{v:?}");
+        for w in v.windows(2) {
+            assert!(w[0].1.right() <= w[1].1.x, "{:?} overlaps {:?}", w[0], w[1]);
+        }
+        assert!(no_room(&st, &sh, ctx).is_empty());
+
+        // When no unpinned apps are running (and Recycle Bin is off), Apps hides cleanly.
+        st.tasks.retain(|t| t.pinned);
+        let v = islands(&st, &sh, &mut ctx, None);
+        assert!(v.iter().any(|(i, _)| *i == Island::Start));
+        assert!(v.iter().any(|(i, _)| *i == Island::Pinned));
+        assert!(!v.iter().any(|(i, _)| *i == Island::Apps));
+        assert!(no_room(&st, &sh, ctx).is_empty());
+
+        // Reappears as soon as an unpinned app opens.
+        st.tasks.push(Task { id: "r3".into(), windows: vec![3], ..Default::default() });
+        assert!(islands(&st, &sh, &mut ctx, None).iter().any(|(i, _)| *i == Island::Apps));
+
+        // Pinned hides cleanly when there are no pinned apps.
+        st.tasks.retain(|t| !t.pinned);
+        let v = islands(&st, &sh, &mut ctx, None);
+        assert!(!v.iter().any(|(i, _)| *i == Island::Pinned));
+        assert!(no_room(&st, &sh, ctx).is_empty());
     }
 }

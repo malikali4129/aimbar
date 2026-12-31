@@ -260,7 +260,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
-        Island::Status | Island::Apps | Island::Tray | Island::Desktops => None,
+        Island::Status | Island::Start | Island::Pinned | Island::Apps | Island::Tray | Island::Desktops => None,
     }
 }
 
@@ -625,6 +625,8 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     match i {
         Island::Pill if f.down => return brief(f, st, st.pill(ctx.monitor)),
         Island::Pill => return pill(f, st, ctx),
+        Island::Start => return start_pill(f, st),
+        Island::Pinned => return pinned_apps(f, st, ctx),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::Desktops => return desks(f, st),
@@ -1004,6 +1006,25 @@ pub fn button(st: &State, t: &smooth_core::tasks::Task) -> AppButton {
     }
 }
 
+/// Pinned apps shown in their own pill when `Island::Pinned` is enabled.
+pub fn pinned_tasks(st: &State, monitor: isize) -> Vec<smooth_core::tasks::Task> {
+    st.tasks_on(monitor).into_iter().filter(|t| t.pinned).collect()
+}
+
+/// Tasks belonging to `Island::Apps` (excludes pinned apps when `Island::Pinned` is separated).
+pub fn app_tasks(st: &State, monitor: isize) -> Vec<smooth_core::tasks::Task> {
+    if st.cfg.bar.zone(Island::Pinned).is_some() {
+        st.tasks_on(monitor).into_iter().filter(|t| !t.pinned).collect()
+    } else {
+        st.tasks_on(monitor)
+    }
+}
+
+/// Whether `Island::Apps` draws the Start button itself.
+pub fn apps_has_start(st: &State, app_tasks_empty: bool) -> bool {
+    st.cfg.bar.zone(Island::Start).is_none() && (st.cfg.bar.start_button != StartButton::Hidden || !st.cfg.general.win_key || app_tasks_empty)
+}
+
 /// How wide the title next to an icon is, and all of them together. They share what the icons leave of a good part of the
 /// screen, and go when that is too little to read.
 pub fn titles(st: &State, ctx: Ctx) -> (f32, f32) {
@@ -1020,30 +1041,44 @@ pub fn titles(st: &State, ctx: Ctx) -> (f32, f32) {
     }
 }
 
-fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
+/// Total width reserved for titles inside `Island::Apps`.
+pub fn app_titles_width(st: &State, ctx: Ctx) -> f32 {
+    let each = titles(st, ctx).0;
+    if each == 0.0 {
+        0.0
+    } else {
+        each * app_tasks(st, ctx.monitor).iter().filter(|t| !t.windows.is_empty()).count() as f32
+    }
+}
+
+fn draw_start_button(f: &mut Flow, st: &State) {
+    let edge = edge(st);
+    let icon = st.cfg.bar.icon_size;
+    let start = st.cfg.bar.start_button;
+    f.add(SLOT, |ui, r| {
+        let a = cell(r, edge, 36.0, 32.0);
+        let draw = match start {
+            StartButton::Squares => Drawn::Squares,
+            StartButton::Picture => st.cfg.bar.icons.get(START).and_then(|p| st.icon(p)).map_or(Drawn::Mark, |b| Drawn::Icon(b, 1.0)),
+            _ => Drawn::Mark,
+        };
+        ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw, badge: None, magnify: true });
+        let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
+        s.alt = Act::Open(What::Menu(Menu::System));
+        s.pic = Some(START.into());
+    });
+}
+
+fn start_pill(f: &mut Flow, st: &State) {
+    f.gap(1.0);
+    draw_start_button(f, st);
+    f.gap(1.0);
+}
+
+fn draw_app_buttons(f: &mut Flow, st: &State, tasks: &[smooth_core::tasks::Task], title: f32) {
     let (c, edge) = (f.c, edge(st));
     let icon = st.cfg.bar.icon_size;
-    let title = titles(st, ctx).0;
-    f.gap(5.0);
-    let tasks = st.tasks_on(ctx.monitor);
-    // Without the button there has to be another way to Start, and something else on the island.
-    let start = st.cfg.bar.start_button;
-    if start != StartButton::Hidden || !st.cfg.general.win_key || tasks.is_empty() {
-        f.add(SLOT, |ui, r| {
-            let a = cell(r, edge, 36.0, 32.0);
-            let draw = match start {
-                StartButton::Squares => Drawn::Squares,
-                StartButton::Picture => st.cfg.bar.icons.get(START).and_then(|p| st.icon(p)).map_or(Drawn::Mark, |b| Drawn::Icon(b, 1.0)),
-                _ => Drawn::Mark,
-            };
-            ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw, badge: None, magnify: true });
-            let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
-            s.alt = Act::Open(What::Menu(Menu::System));
-            s.pic = Some(START.into());
-        });
-    }
-    let n = tasks.len().min(ctx.apps);
-    for (i, t) in tasks[..n].iter().enumerate() {
+    for (i, t) in tasks.iter().enumerate() {
         let title = if t.windows.is_empty() { 0.0 } else { title };
         f.add(SLOT + title, |ui, all| {
             let r = rect(all.x, all.y, all.w - title, all.h);
@@ -1115,6 +1150,31 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             }
         });
     }
+}
+
+fn pinned_apps(f: &mut Flow, st: &State, ctx: Ctx) {
+    let tasks = pinned_tasks(st, ctx.monitor);
+    if tasks.is_empty() {
+        return;
+    }
+    f.gap(5.0);
+    draw_app_buttons(f, st, &tasks, titles(st, ctx).0);
+    f.gap(5.0);
+}
+
+fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
+    let (c, edge) = (f.c, edge(st));
+    let tasks = app_tasks(st, ctx.monitor);
+    let has_start = apps_has_start(st, tasks.is_empty());
+    if !has_start && tasks.is_empty() && !st.cfg.bar.recycle_bin {
+        return;
+    }
+    f.gap(5.0);
+    if has_start {
+        draw_start_button(f, st);
+    }
+    let n = tasks.len().min(ctx.apps);
+    draw_app_buttons(f, st, &tasks[..n], titles(st, ctx).0);
     if n < tasks.len() {
         f.add(SLOT, |ui, r| {
             let alert = tasks[n..].iter().any(|t| st.alert(t));
@@ -1851,7 +1911,7 @@ mod tests {
             for i in Island::ALL.iter().copied() {
                 let (w, h) = size(&st, &sh, ctx, i);
                 assert_eq!(w, if i == Island::Pill { PILL_H } else { H }, "{i:?}");
-                assert!(h > 0.0 || i == Island::Tray, "{i:?}");
+                assert!(h > 0.0 || matches!(i, Island::Tray | Island::Pinned), "{i:?}");
             }
             assert_eq!(size(&st, &sh, ctx, Island::Pill).1, pill_slot(&st, &sh));
             // Pointed at it says all, and is as wide as on a bar that lies.

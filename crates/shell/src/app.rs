@@ -1512,7 +1512,9 @@ impl App {
         // It was pressed, so at least it has to come back.
         let p = if self.st.cfg.bar.hop { p } else { Poke::Up };
         for s in self.screens.iter_mut().filter(|s| s.side == Side::Here) {
-            let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Apps), |cx, s| s.page.poke(cx, id, p));
+            for i in [Island::Apps, Island::Pinned, Island::Start] {
+                let _ = s.with(&self.st, self.motion, Slot::Bar(i), |cx, s| s.page.poke(cx, id, p));
+            }
         }
     }
     /// The icon hops until the app has a new window, or it takes too long.
@@ -2736,8 +2738,20 @@ impl App {
         let island = match &what {
             What::Widget(i) => *i,
             What::Weather | What::Calendar | What::Quick(_) => Island::Status,
-            What::Start if floats(&self.st, &what) => Island::Apps,
-            What::Windows(_) => Island::Apps,
+            What::Start if floats(&self.st, &what) => {
+                if self.st.cfg.bar.zone(Island::Start).is_some() {
+                    Island::Start
+                } else {
+                    Island::Apps
+                }
+            }
+            What::Windows(id) => {
+                if self.st.cfg.bar.zone(Island::Pinned).is_some() && self.st.pins().iter().any(|p| p == id) {
+                    Island::Pinned
+                } else {
+                    Island::Apps
+                }
+            }
             _ => Island::Pill,
         };
         let from = from.or_else(|| {

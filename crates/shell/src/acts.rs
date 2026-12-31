@@ -7,7 +7,7 @@ use crate::surface::{Poke, STEP};
 use crate::views::topic;
 use crate::win;
 use smooth_core::agents::Maker;
-use smooth_core::config::{Island, Several, Tool, Tools};
+use smooth_core::config::{Several, Tool, Tools};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::layout::Seat;
@@ -147,7 +147,7 @@ impl App {
             // The menu has the keyboard at the moment.
             Act::Keyboard(id) => self.type_with(if self.before != 0 { self.before } else { wins::foreground() }, id),
 
-            Act::App(id) if at.slot == Slot::Bar(Island::Apps) && self.st.cfg.bar.several == Several::Show && self.windows_of(&id, at.monitor).len() > 1 => {
+            Act::App(id) if matches!(at.slot, Slot::Bar(i) if i.is_apps()) && self.st.cfg.bar.several == Several::Show && self.windows_of(&id, at.monitor).len() > 1 => {
                 let w = What::Windows(id);
                 // Those that pointing has brought stay with the first click.
                 if self.is_open(&w, at.monitor) && !self.soft {

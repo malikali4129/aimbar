@@ -214,6 +214,8 @@ impl SearchCfg {
 pub enum Island {
     Status,
     Pill,
+    Start,
+    Pinned,
     Apps,
     Memory,
     Cpu,
@@ -233,6 +235,8 @@ impl Island {
     pub const ALL: &'static [Island] = &[
         Island::Status,
         Island::Pill,
+        Island::Start,
+        Island::Pinned,
         Island::Apps,
         Island::Memory,
         Island::Cpu,
@@ -254,6 +258,14 @@ impl Island {
     /// The pill, the apps and the clock are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
+    }
+    /// Islands holding app buttons (pinned apps and/or open windows).
+    pub fn is_apps(self) -> bool {
+        matches!(self, Island::Apps | Island::Pinned)
+    }
+    /// Islands whose icons support magnification, emergence, and icon animations.
+    pub fn has_icons(self) -> bool {
+        matches!(self, Island::Apps | Island::Pinned | Island::Start)
     }
 }
 
@@ -719,6 +731,27 @@ impl Bar {
         let at = [Island::Apps, Island::Pill, Island::Status].map(|i| self.zone(i));
         (at == [Some(Zone::Left), Some(Zone::Middle), Some(Zone::Right)]).then_some(Layout::Windows)
     }
+    /// Put `Start` or `Pinned` in its own pill right before `Apps` (or remove it when `on` is false).
+    pub fn separate(&mut self, i: Island, on: bool) {
+        if !on {
+            self.put(i, None);
+            return;
+        }
+        if self.zone(i).is_some() {
+            return;
+        }
+        let z = self.zone(Island::Apps).unwrap_or_default();
+        let row = self.row_mut(z);
+        let at = match i {
+            Island::Start => row.iter().position(|x| *x == Island::Pinned).or_else(|| row.iter().position(|x| *x == Island::Apps)).unwrap_or(0),
+            Island::Pinned => row.iter().position(|x| *x == Island::Apps).unwrap_or(0),
+            _ => {
+                self.put(i, Some(z));
+                return;
+            }
+        };
+        row.insert(at, i);
+    }
     /// Put the islands that are there into the places of a ready-made layout. Nothing changes if it is this one already.
     pub fn arrange(&mut self, to: Layout) {
         if self.layout() == Some(to) {
@@ -726,15 +759,16 @@ impl Bar {
         }
         use Island::*;
         let is = |i: &Island| self.zone(*i).is_some();
-        let widgets = || self.islands().filter(|i| !i.fixed() && !matches!(i, Tray | ShowDesktop));
+        let widgets = || self.islands().filter(|i| !i.fixed() && !matches!(i, Tray | ShowDesktop | Start | Pinned));
         let status = [Tray, Status].into_iter().filter(is);
+        let apps = || [Start, Pinned, Apps].into_iter().filter(is);
         (self.left, self.order, self.right) = match to {
             Layout::Middle => {
                 // As at the beginning: the limits come after the apps, all the others before the clock.
-                let row = widgets().filter(|i| *i != Ai).chain(status).chain([Pill, Apps]).chain(widgets().filter(|i| *i == Ai));
+                let row = widgets().filter(|i| *i != Ai).chain(status).chain([Pill]).chain(apps()).chain(widgets().filter(|i| *i == Ai));
                 (vec![], row.collect(), [ShowDesktop].into_iter().filter(is).collect())
             }
-            Layout::Windows => (vec![Apps], vec![Pill], widgets().chain(status).chain([ShowDesktop]).collect()),
+            Layout::Windows => (apps().collect(), vec![Pill], widgets().chain(status).chain([ShowDesktop]).collect()),
         };
     }
     /// The islands of the beginning in their places. What was pinned to the bar stays pinned.
@@ -1990,5 +2024,39 @@ mod tests {
             assert_eq!(["0", "35.4", "-3", "1000.0", "nan", "\"dark\""].map(of), [0.0, 35.0, 0.0, 100.0, 100.0, 100.0]);
         }
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+    #[test]
+    fn separate_start_and_pinned_pills_order_and_arrange() {
+        let mut bar = Bar::default();
+        assert_eq!(bar.zone(Island::Start), None);
+        assert_eq!(bar.zone(Island::Pinned), None);
+
+        // Enabling Pinned first puts it right before Apps.
+        bar.separate(Island::Pinned, true);
+        let z = bar.zone(Island::Apps).unwrap();
+        assert_eq!(bar.zone(Island::Pinned), Some(z));
+        let pos = |b: &Bar, i: Island| b.order.iter().position(|x| *x == i).unwrap();
+        assert!(pos(&bar, Island::Pinned) < pos(&bar, Island::Apps));
+
+        // Enabling Start puts it before Pinned and Apps.
+        bar.separate(Island::Start, true);
+        assert_eq!(bar.zone(Island::Start), Some(z));
+        assert!(pos(&bar, Island::Start) < pos(&bar, Island::Pinned));
+        assert!(pos(&bar, Island::Pinned) < pos(&bar, Island::Apps));
+
+        // Switching to Windows layout keeps [Start, Pinned, Apps] together on the left.
+        bar.arrange(Layout::Windows);
+        assert_eq!(bar.left, vec![Island::Start, Island::Pinned, Island::Apps]);
+
+        // Switching back to Middle layout keeps [Start, Pinned, Apps] after Pill.
+        bar.arrange(Layout::Middle);
+        let p = pos(&bar, Island::Pill);
+        assert_eq!(&bar.order[p..=p + 3], &[Island::Pill, Island::Start, Island::Pinned, Island::Apps]);
+
+        // Toggling off removes them cleanly.
+        bar.separate(Island::Start, false);
+        bar.separate(Island::Pinned, false);
+        assert_eq!(bar.zone(Island::Start), None);
+        assert_eq!(bar.zone(Island::Pinned), None);
     }
 }

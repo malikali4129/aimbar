@@ -48,7 +48,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Tray => super::quick::tray_size(st, ctx),
             Island::Apps => {
-                let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
+                let n = super::bar::app_tasks(st, ctx.monitor).len().saturating_sub(ctx.apps).max(1);
                 (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
             }
             _ => (300.0, 200.0),
@@ -170,7 +170,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.out.body = Some((a, st.wallpapers.len().div_ceil(3) as f32 * 88.0));
         }
         Island::Apps => {
-            let n = st.tasks_on(ui.ctx.monitor).len().saturating_sub(ui.ctx.apps);
+            let n = super::bar::app_tasks(st, ui.ctx.monitor).len().saturating_sub(ui.ctx.apps);
             ui.out.body = Some((ui.p.area().inset(12.0, 12.0), n.div_ceil(5) as f32 * 86.0));
         }
         _ => {}
@@ -180,7 +180,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
 /// The apps there was no room for on the bar.
 fn more_apps(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let tasks = st.tasks_on(ui.ctx.monitor);
+    let tasks = super::bar::app_tasks(st, ui.ctx.monitor);
     let mut a = ui.p.area();
     for row in tasks[ui.ctx.apps.min(tasks.len())..].chunks(5) {
         let mut line = a.cut_top(86.0);

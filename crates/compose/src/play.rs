@@ -256,4 +256,12 @@ impl Touch {
         shine(&self.visual, &[(0.0, 0.0), (0.16, 1.0), (1.0, 0.0)], time)?;
         crate::glass::zoom(&self.visual, Some(0.35), 1.0, time)
     }
+    /// Stay lit around a point while hovered, and fade out again when left.
+    pub fn hover(&self, x: f32, y: f32, on: bool, time: Duration) -> Result<()> {
+        self.visual.SetOffset(Vector3 { X: x - self.size.0 / 2.0, Y: y - self.size.1 / 2.0, Z: 0.0 })?;
+        if on {
+            crate::glass::zoom(&self.visual, if time.is_zero() { None } else { Some(0.45) }, 1.0, time)?;
+        }
+        fade(&self.visual, None, if on { 1.0 } else { 0.0 }, time, Duration::ZERO)
+    }
 }

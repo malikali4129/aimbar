@@ -462,9 +462,17 @@ pub struct Look {
     pub animations: Animations,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
+    /// Duration of the Genie panel warp animation, in milliseconds (`80`–`700`).
+    pub genie_ms: u16,
     pub marquee: bool,
     pub saving: Saving,
     pub album_colour: bool,
+}
+
+impl Look {
+    pub const GENIE_MIN: u16 = 80;
+    pub const GENIE_MAX: u16 = 700;
+    pub const GENIE_DEFAULT: u16 = 255;
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1120,6 +1128,7 @@ impl Default for Look {
             animations: Animations::Windows,
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
+            genie_ms: Look::GENIE_DEFAULT,
             saving: Saving::Windows,
             marquee: true,
             album_colour: true,
@@ -1423,6 +1432,7 @@ impl Config {
         for part in [&mut self.look.shadows, &mut self.look.corners] {
             *part = if part.is_finite() { part.clamp(0.0, 100.0).round() } else { 100.0 };
         }
+        self.look.genie_ms = self.look.genie_ms.clamp(Look::GENIE_MIN, Look::GENIE_MAX);
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
@@ -1506,6 +1516,13 @@ mod tests {
     fn timers_of_ones_own_stay_sensible() {
         let c = Config::parse("[home]\nbreak_minutes = 999\ntimers = [0, 45]\n");
         assert_eq!((c.home.break_minutes, c.home.timers, c.home.focus_minutes), (60, [1, 45], 25));
+    }
+    #[test]
+    fn genie_duration_defaults_and_clamps() {
+        assert_eq!(Config::default().look.genie_ms, Look::GENIE_DEFAULT);
+        assert_eq!(Config::parse("[look]\ngenie_ms = 0\n").look.genie_ms, Look::GENIE_MIN);
+        assert_eq!(Config::parse("[look]\ngenie_ms = 5000\n").look.genie_ms, Look::GENIE_MAX);
+        assert_eq!(Config::parse("[look]\ngenie_ms = 400\n").look.genie_ms, 400);
     }
     #[test]
     fn tiles_from_another_version_do_not_take_the_others_along() {

@@ -359,6 +359,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "look.animations",
             "look.style",
             "look.speed",
+            "look.genie_ms",
             "look.marquee",
             "look.saving",
             "look.album_colour",
@@ -617,6 +618,8 @@ fn look(l: &mut List) {
     }
     l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
     l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
+    let genie_pos = (cfg.look.genie_ms.saturating_sub(Look::GENIE_MIN)) as f32 / (Look::GENIE_MAX - Look::GENIE_MIN) as f32;
+    l.amount("Genie duration", &format!("{} ms", cfg.look.genie_ms), genie_pos, Slide::GenieMs);
     l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
 }
 

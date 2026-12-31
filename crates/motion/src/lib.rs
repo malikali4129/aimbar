@@ -141,12 +141,20 @@ pub enum Speed {
 }
 
 /// Every duration and spring in the shell comes from here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Motion {
     pub style: Style,
     pub speed: Speed,
     /// No animations are wanted: everything arrives at once.
     pub reduced: bool,
+    /// Target duration for the Genie panel warp animation, in milliseconds.
+    pub genie_ms: u16,
+}
+
+impl Default for Motion {
+    fn default() -> Self {
+        Self { style: Style::default(), speed: Speed::default(), reduced: false, genie_ms: 255 }
+    }
 }
 
 impl Motion {
@@ -195,6 +203,25 @@ impl Motion {
     }
     pub fn popover(&self) -> Duration {
         self.time(140.0)
+    }
+    fn genie_scale(&self) -> f32 {
+        (self.genie_ms.max(80) as f32) / 255.0
+    }
+    /// Genie-style warp opening from the triggering button: travel axis springs out first,
+    /// pinch axis blooms wide a moment later.
+    pub fn genie_in(&self) -> (Option<Spring>, Option<Spring>, Duration) {
+        let g = self.genie_scale();
+        (self.spring(17.5 / g, 0.80), self.spring(14.5 / g, 0.82), self.time(42.0 * g))
+    }
+    /// Fade-in duration paired with `genie_in`.
+    pub fn genie_fade(&self) -> Duration {
+        self.time(112.0 * self.genie_scale())
+    }
+    /// Genie-style warp closing back into the triggering button: pinch axis narrows first,
+    /// travel axis follows a moment later.
+    pub fn genie_out(&self) -> (Duration, Duration) {
+        let g = self.genie_scale();
+        (self.time(210.0 * g), self.time(45.0 * g))
     }
     /// Coming over the edge of the screen. `near` is 1 at the pointer and falls to 0 far from it:
     /// what is close swings the most, so the bar looks fullest where the pointer is.
@@ -352,5 +379,35 @@ mod tests {
         assert_eq!(m.panel().unwrap().overshoot(), 0.0);
         assert_eq!(m.emerge(1.0).unwrap().overshoot(), 0.0);
         assert!(m.hop().is_zero());
+    }
+
+    #[test]
+    fn genie_respects_reduced_calm_and_speed() {
+        let reduced = Motion { reduced: true, ..Default::default() };
+        let (t, p, s) = reduced.genie_in();
+        assert!(t.is_none() && p.is_none() && s.is_zero());
+        assert_eq!(reduced.genie_out(), (Duration::ZERO, Duration::ZERO));
+
+        let calm = Motion { style: Style::Calm, ..Default::default() };
+        let (t, p, _) = calm.genie_in();
+        assert_eq!(t.unwrap().overshoot(), 0.0);
+        assert_eq!(p.unwrap().overshoot(), 0.0);
+
+        let normal = Motion::default();
+        let snappy = Motion { speed: Speed::Snappy, ..Default::default() };
+        let relaxed = Motion { speed: Speed::Relaxed, ..Default::default() };
+        assert!(snappy.genie_out().0 < normal.genie_out().0);
+        assert!(normal.genie_out().0 < relaxed.genie_out().0);
+        assert!(snappy.genie_in().2 < normal.genie_in().2);
+
+        let fast = Motion { genie_ms: 120, ..Default::default() };
+        let slow = Motion { genie_ms: 500, ..Default::default() };
+        assert!(fast.genie_in().0.unwrap().omega > normal.genie_in().0.unwrap().omega);
+        assert!(normal.genie_in().0.unwrap().omega > slow.genie_in().0.unwrap().omega);
+        assert!(fast.genie_in().2 < normal.genie_in().2 && normal.genie_in().2 < slow.genie_in().2);
+        let total = |m: Motion| (m.genie_out().0 + m.genie_out().1).as_secs_f32() * 1000.0;
+        assert!((total(fast) - 120.0).abs() < 1.0);
+        assert!((total(normal) - 255.0).abs() < 1.0);
+        assert!((total(slow) - 500.0).abs() < 1.0);
     }
 }

@@ -118,12 +118,23 @@ pub fn place_of(st: &State, sh: &Shared, ctx: Ctx, p: &Panel, apps: Option<Rect>
 fn centred(st: &State, w: &What) -> bool {
     *w == What::Start && st.cfg.search.start_at == StartAt::Middle
 }
+/// Whether a panel opens and closes with the Genie warp from its bar button.
+fn genie_panel(w: &What) -> bool {
+    matches!(w, What::Start | What::Home | What::Player | What::Clips | What::Code | What::Shot | What::Update | What::Quick(_) | What::Weather | What::Calendar | What::Widget(_) | What::Windows(_))
+}
+
 pub fn in_the_middle(w: &What) -> bool {
     matches!(w, What::Settings(_) | What::Welcome(_) | What::Switcher)
 }
 
 /// Room around the bar for its shadow, for magnified apps and for the light where the pointer calls it.
 const REACH: f32 = 40.0;
+/// Width of the bottom-right "Show desktop" corner strip, in interface units.
+const DESKTOP_CORNER_W: f32 = 14.0;
+
+fn desktop_corner_rect(w: f32, h: f32, strip: f32) -> Rect {
+    rect(w - DESKTOP_CORNER_W, h - strip, DESKTOP_CORNER_W, strip)
+}
 
 /// Tie what is drawn to the edge of the window that stays where it is when the window gets larger or smaller.
 fn pin(desk: &ContainerVisual, edge: Edge, m: &Monitor) -> Result<()> {
@@ -235,6 +246,8 @@ pub struct Overlay {
     bars: ContainerVisual,
     panels: ContainerVisual,
     touch: Touch,
+    corner_glow: Touch,
+    pub corner_hovered: bool,
     style: GlassStyle,
     wall: Option<Layer>,
     lens: Lens,
@@ -247,6 +260,7 @@ pub struct Overlay {
     /// What takes each of them over the edge and back.
     carriers: Vec<(Island, Carrier)>,
     pop: Option<Surface>,
+    pop_origin: Option<(f32, f32)>,
     sheet: Option<Surface>,
     menu: Option<Surface>,
     note: Option<Surface>,
@@ -303,10 +317,12 @@ impl Overlay {
         pin(&desk, edge, m)?;
         let (bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         let touch = Touch::new(gfx, edge.turn((620.0 * scale, 150.0 * scale)), Self::glow(st))?;
+        let corner_glow = Touch::new(gfx, (260.0 * scale, 180.0 * scale), Self::glow(st))?;
         let feeler = c.CreateSpriteVisual()?;
         feeler.SetSize(Vector2 { X: 1.0, Y: 1.0 })?;
         desk.Children()?.InsertAtTop(&feeler)?;
         desk.Children()?.InsertAtTop(&touch.visual)?;
+        desk.Children()?.InsertAtTop(&corner_glow.visual)?;
         desk.Children()?.InsertAtTop(&bars)?;
         desk.Children()?.InsertAtTop(&panels)?;
         let o = Overlay {
@@ -328,6 +344,8 @@ impl Overlay {
             bars,
             panels,
             touch,
+            corner_glow,
+            corner_hovered: false,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st), edge.inward(-1.0))?,
             wall: None,
             lens: Lens::new(gfx)?,
@@ -339,6 +357,7 @@ impl Overlay {
             bar: vec![],
             carriers: vec![],
             pop: None,
+            pop_origin: None,
             sheet: None,
             menu: None,
             note: None,
@@ -446,7 +465,7 @@ impl Overlay {
         if let Some((l, _)) = self.line.take() {
             self.bars.Children()?.Remove(&l.visual)?;
         }
-        done.and(self.touch.tint(Self::glow(st)))
+        done.and(self.touch.tint(Self::glow(st))).and(self.corner_glow.tint(Self::glow(st)))
     }
 
     /// Keep maximised windows off the bar.
@@ -501,6 +520,31 @@ impl Overlay {
     pub fn on_band(&self, st: &State, x: f32, y: f32) -> bool {
         self.whole(st) && self.band_place(st, 0.0).contains(x * self.scale, y * self.scale)
     }
+    /// The bottom-right "Show desktop" area, in units of the interface.
+    pub fn desktop_corner(&self, st: &State) -> Rect {
+        desktop_corner_rect(self.ctx.w, self.ctx.h, layout::strip(st))
+    }
+    pub fn on_desktop_corner(&self, st: &State, x: f32, y: f32) -> bool {
+        !self.kept_off && self.desktop_corner(st).contains(x, y)
+    }
+    pub fn hover_desktop_corner(&mut self, st: &State, motion: Motion, on: bool) -> bool {
+        let on = on && !self.kept_off;
+        if std::mem::replace(&mut self.corner_hovered, on) == on {
+            return false;
+        }
+        let time = motion.popover();
+        if on {
+            if self.side == Side::Gone && (self.out || self.hide_at.is_some()) {
+                self.wake();
+            }
+            self.hide_at = None;
+        } else if self.side == Side::Gone && !self.out && !(st.cfg.bar.line && !self.kept_off) {
+            self.hide_at = Some(Instant::now() + time);
+        }
+        let (w, h) = self.whole_screen();
+        let _ = self.corner_glow.hover(w, h, on, time);
+        true
+    }
     /// Live glass is blurred together with what lies around it, but only as far as there is glass in the same window. The
     /// islands would get brighter or darker whenever something opens above them, so a point of it lies there at all times.
     fn feel(&self, st: &State) -> Result<()> {
@@ -549,7 +593,7 @@ impl Overlay {
     fn trace(&mut self, st: &State, motion: Motion) -> Result<()> {
         let (wanted, time) = (st.cfg.bar.line && !self.kept_off, motion.popover());
         if self.side == Side::Gone {
-            if !wanted {
+            if !wanted && !self.corner_hovered {
                 self.hide_at = self.hide_at.or((!self.out).then(|| Instant::now() + time));
             } else if self.out {
                 self.wake();
@@ -747,6 +791,10 @@ impl Overlay {
         }
         let popover = floating(&panel, false);
         let grows = if popover.as_ref().is_some_and(|p| centred(st, &p.what)) { (0.5, 0.5) } else { grow };
+        let origin = |p: &Panel, r: Rect| {
+            let pt = if p.from.w > 0.0 || p.from.h > 0.0 { p.from.center_point() } else { foot(r) };
+            (pt.0 * self.scale, pt.1 * self.scale)
+        };
         let slots = [
             (&mut self.pop, popover, grows),
             (&mut self.sheet, sheet, if at_bar { grow } else { (0.5, 0.5) }),
@@ -759,6 +807,9 @@ impl Overlay {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
                     let r = rect_of(&p);
+                    if genie_panel(&p.what) {
+                        self.pop_origin = Some(origin(&p, r));
+                    }
                     let jump = matches!(p.what, What::Menu(_)) && s.what != p.what;
                     // From one app to the next the pointer is waiting for the pictures.
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
@@ -810,6 +861,14 @@ impl Overlay {
                         *slot = Some(s);
                         continue;
                     }
+                    if genie_panel(&p.what) {
+                        let at = origin(&p, r);
+                        self.pop_origin = Some(at);
+                        let (travel, pinch, stagger) = motion.genie_in();
+                        note(s.glass.genie_in(at, edge.upright(), travel, pinch, stagger, motion.genie_fade()));
+                        *slot = Some(s);
+                        continue;
+                    }
                     let at = match &p.what {
                         What::Menu(_) => (p.from.x, p.from.y),
                         _ if anchor == (0.5, 0.5) => (r.cx(), r.cy()),
@@ -827,6 +886,10 @@ impl Overlay {
                         What::StartFolder(_) => s.fold(motion, folder_icon),
                         _ => match source(&s.what, &self.bar) {
                             Some(to) => s.fold(motion, Some(to)),
+                            None if genie_panel(&s.what) => {
+                                let (time, stagger) = motion.genie_out();
+                                s.glass.genie_out(self.pop_origin.take(), edge.upright(), time, stagger)
+                            }
                             None => s.glass.pop_out(motion.popover().mul_f32(0.8)),
                         },
                     });
@@ -1023,6 +1086,10 @@ impl Overlay {
             let r = self.band_place(st, 0.0);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
         }
+        if !self.kept_off {
+            let r = px(self.desktop_corner(st), k);
+            v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
+        }
         let resting: Vec<Rect> = self.bar.iter().filter(|b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_))).map(|b| self.to_the_edge(st, b.0, b.1.rect)).collect();
         for r in resting {
             let r = px(r, k);
@@ -1058,7 +1125,7 @@ impl Overlay {
         if from < margin {
             from = 0.0;
         }
-        if to > whole - margin {
+        if to > whole - margin && (self.edge != Edge::Bottom || i == Island::ShowDesktop) {
             to = whole;
         }
         self.edge.place(screen, Seat { at: from, len: to - from, off: 0.0, deep })
@@ -1254,7 +1321,9 @@ impl Overlay {
         let time = self.carry(st, motion, from, |i| Some(side.shows(i)).filter(|on| *on != was.shows(i)));
         if side == Side::Gone {
             // Gone from the screen altogether, so the system can hand it to the video or the game.
-            self.hide_at = Some(Instant::now() + time + Duration::from_millis(60));
+            if !self.corner_hovered {
+                self.hide_at = Some(Instant::now() + time + Duration::from_millis(60));
+            }
             if !self.kept_off {
                 self.lift_up(self.input);
             }
@@ -1274,6 +1343,11 @@ impl Overlay {
     /// Returns whether that is news.
     pub fn keep_off(&mut self, st: &State, on: bool) -> bool {
         let news = std::mem::replace(&mut self.kept_off, on) != on;
+        if on && self.corner_hovered {
+            self.corner_hovered = false;
+            let (w, h) = self.whole_screen();
+            let _ = self.corner_glow.hover(w, h, false, Duration::ZERO);
+        }
         if news {
             self.mask(st);
         }
@@ -1417,7 +1491,8 @@ impl Overlay {
             || !self.fading_drags.is_empty()
             || self.shot_flight.is_some()
             || self.held.is_some()
-            || self.target.iter().flatten().any(|f| f.at().is_some());
+            || self.target.iter().flatten().any(|f| f.at().is_some())
+            || (self.corner_hovered && self.edge != Edge::Bottom);
         let furthest = self.bar.iter().map(|b| self.seat(b.1.rect).far()).fold(self.depth, f32::max);
         let rest = (!open).then(|| ((furthest + REACH) * self.scale).ceil() as i32);
         let full = if self.edge.upright() { self.m.w } else { self.m.h };
@@ -1669,5 +1744,12 @@ mod tests {
         assert_eq!(Side::of(Scene { news: true, middle: true, ..away }), Side::Pill);
         assert_eq!(Side::of(Scene { middle: true, ..away }), Side::Panel);
         assert!(Side::Pill.shows(Island::Pill) && !Side::Pill.shows(Island::Apps));
+    }
+    #[test]
+    fn desktop_corner_sits_flush_at_bottom_right() {
+        let r = desktop_corner_rect(1920.0, 1080.0, 56.0);
+        assert_eq!(r, rect(1920.0 - DESKTOP_CORNER_W, 1080.0 - 56.0, DESKTOP_CORNER_W, 56.0));
+        assert_eq!(r.right(), 1920.0);
+        assert_eq!(r.bottom(), 1080.0);
     }
 }

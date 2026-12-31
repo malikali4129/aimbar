@@ -116,6 +116,7 @@ pub struct Glass {
     bare: Cell<bool>,
     lifted: Cell<(f32, f32)>,
     fade_until: Cell<Option<Instant>>,
+    in_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
 }
@@ -196,6 +197,7 @@ impl Glass {
             bare: Cell::new(false),
             lifted: Cell::new((0.0, 0.0)),
             fade_until: Cell::new(None),
+            in_until: Cell::new(None),
             frost: RefCell::new(None),
         })
     }
@@ -352,7 +354,9 @@ impl Glass {
     }
     /// How long until nothing of it is more than a pixel from where it belongs.
     pub fn left(&self, now: Instant) -> Duration {
-        self.values.borrow().iter().map(|v| v.left(now, 1.0)).max().unwrap_or_default()
+        let shape = self.values.borrow().iter().map(|v| v.left(now, 1.0)).max().unwrap_or_default();
+        let enter = self.in_until.get().map_or(Duration::ZERO, |t| t.saturating_duration_since(now));
+        shape.max(enter)
     }
     pub fn settled(&self, now: Instant) -> bool {
         self.values.borrow().iter().all(|v| v.settled(now))
@@ -363,6 +367,7 @@ impl Glass {
     pub fn show(&self) -> Result<()> {
         self.visible.set(true);
         self.fade_until.set(None);
+        self.in_until.set(None);
         self.root.SetIsVisible(true)?;
         fade(&self.root, None, 1.0, Duration::ZERO, Duration::ZERO)?;
         scale(&self.root, None, 1.0, None, Duration::ZERO)
@@ -370,6 +375,7 @@ impl Glass {
     pub fn hide(&self) -> Result<()> {
         self.visible.set(false);
         self.fade_until.set(None);
+        self.in_until.set(None);
         self.root.SetIsVisible(false)
     }
     /// Have all of it drawn again for a moment. Windows keeps the blur it has until something in front of
@@ -434,6 +440,38 @@ impl Glass {
         }
         self.fade_out(time)?;
         zoom(&self.root, None, 0.96, time)
+    }
+    /// Genie-style warp opening from a point: travel axis springs out first, pinch axis blooms wide behind it.
+    pub fn genie_in(&self, from: (f32, f32), upright: bool, travel: Option<Spring>, pinch: Option<Spring>, stagger: Duration, fade_time: Duration) -> Result<()> {
+        self.show()?;
+        if travel.is_none() {
+            return Ok(());
+        }
+        self.root.SetCenterPoint(Vector3 { X: from.0, Y: from.1, Z: 0.0 })?;
+        let (travel_axis, pinch_axis) = if upright { (h!("Scale.X"), h!("Scale.Y")) } else { (h!("Scale.Y"), h!("Scale.X")) };
+        go(&self.root, travel_axis, Some(0.18), 1.0, travel, Duration::ZERO)?;
+        go(&self.root, pinch_axis, Some(0.10), 1.0, pinch, stagger)?;
+        fade(&self.root, Some(0.0), 1.0, fade_time, Duration::ZERO)?;
+        self.in_until.set(Some(Instant::now() + stagger + fade_time));
+        Ok(())
+    }
+    /// Genie-style warp closing back into a point: pinch axis narrows into a funnel first, travel axis pulls in behind it.
+    pub fn genie_out(&self, to: Option<(f32, f32)>, upright: bool, time: Duration, stagger: Duration) -> Result<()> {
+        if time.is_zero() || !self.visible() {
+            return self.hide();
+        }
+        if let Some((x, y)) = to {
+            self.root.SetCenterPoint(Vector3 { X: x, Y: y, Z: 0.0 })?;
+        }
+        let v: Visual = self.root.cast()?;
+        let pull = v.Compositor()?.CreateCubicBezierEasingFunction(Vector2 { X: 0.55, Y: 0.0 }, Vector2 { X: 0.88, Y: 0.35 })?;
+        let (travel_axis, pinch_axis) = if upright { (h!("Scale.X"), h!("Scale.Y")) } else { (h!("Scale.Y"), h!("Scale.X")) };
+        warp_axis(&v, pinch_axis, 0.08, time, Duration::ZERO, &pull)?;
+        warp_axis(&v, travel_axis, 0.12, time, stagger, &pull)?;
+        self.visible.set(false);
+        self.in_until.set(None);
+        self.fade_until.set(Some(Instant::now() + time + stagger));
+        fade_late(&self.root, 0.0, time + stagger, Duration::ZERO)
     }
     /// Appear in place. On its way out it turns around where it is.
     pub fn fade_in(&self, time: Duration) -> Result<()> {
@@ -522,6 +560,17 @@ pub fn zoom(v: &impl Interface, from: Option<f32>, to: f32, time: Duration) -> R
     a.InsertKeyFrameWithEasingFunction(1.0, to, &ease(&c)?)?;
     a.SetDuration(span(time.max(Duration::from_millis(1))))?;
     SIDES.iter().try_for_each(|n| v.StartAnimation(n, &a))
+}
+
+fn warp_axis(v: &Visual, name: &HSTRING, to: f32, time: Duration, delay: Duration, ease: &CubicBezierEasingFunction) -> Result<()> {
+    let a = v.Compositor()?.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrameWithEasingFunction(1.0, to, ease)?;
+    a.SetDuration(span(time.max(Duration::from_millis(1))))?;
+    if !delay.is_zero() {
+        a.SetDelayTime(span(delay))?;
+        a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+    }
+    v.StartAnimation(name, &a)
 }
 
 /// Set one number of something that may be moving, at once. An animation surely takes the place of

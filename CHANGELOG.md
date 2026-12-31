@@ -3,6 +3,20 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.2
+
+### New
+
+- Start now always opens at a full Windows-like height, even when only a few apps are pinned or All apps and Recent are turned off.
+- The Start menu keeps one fixed size while browsing and searching, regardless of how many results match.
+- Added a bottom-right corner "Show desktop" strip (like the Windows taskbar) with a soft radial glow on hover and Peek support.
+- Added an Apple Genie-style warp animation when opening and closing floating panels from the bar, running entirely on the Windows compositor.
+- Added a Genie duration slider (`80–700 ms`, default `255 ms`) under Settings → Look → Motion.
+
+### Better
+
+- Built-in update checks now point to `malikali4129/smooth` instead of the upstream repository.
+
 ## 0.7.1
 
 ### Fixed

@@ -12,7 +12,7 @@ use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev, Touch};
 use smooth_compose::reading::starts_rtl;
-use smooth_core::config::{Bar, General, Island, Scrolling, TrayDrop, Wheel};
+use smooth_core::config::{Bar, General, Island, Look, Scrolling, TrayDrop, Wheel};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::finger::{self, Finger, Lift, Step, Under};
 use smooth_core::i18n::{plural, tr};
@@ -67,6 +67,8 @@ pub enum Grab {
     Window,
     /// Pressed beside the switcher, which is gone. Whoever lies there is not to get the release alone.
     Beside,
+    /// Pressed on the bottom-right "Show desktop" corner strip.
+    DesktopCorner(isize),
     /// The settings, taken where there is nothing to click: where the pointer was, and how far from the middle they were.
     Sheet((f32, f32), (f32, f32)),
 }
@@ -289,7 +291,7 @@ impl App {
                 }
             }
             Grab::Island(i, grip) => self.drag_island(n, *i, at - grip),
-            Grab::Window | Grab::Beside => {}
+            Grab::Window | Grab::Beside | Grab::DesktopCorner(_) => {}
             Grab::Tray => self.drag_tray(),
             Grab::Sheet(from, was) => {
                 let by = (was.0 + x - from.0, was.1 + y - from.1);
@@ -408,9 +410,17 @@ impl App {
         }
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
         self.point_at_tray(n, hit, at);
+        let corner = hit.is_none() && self.shown.menu.is_none() && self.st.start_folder.is_none() && at.is_some_and(|(x, y)| self.screens[n].on_desktop_corner(&self.st, x, y));
+        let mut corner_changed = false;
+        for (i, s) in self.screens.iter_mut().enumerate() {
+            corner_changed |= s.hover_desktop_corner(&self.st, self.motion, corner && i == n);
+        }
         if hit == self.hover {
             if let (true, Some(at)) = (over_apps, at) {
                 self.screens[n].lens_to(at);
+            }
+            if corner_changed {
+                self.update_peek();
             }
             return;
         }
@@ -452,6 +462,10 @@ impl App {
             }
         }
         self.previews(hit, spot.map(|s| (s.act, s.tip)));
+        self.update_peek();
+    }
+
+    fn update_peek(&mut self) {
         match peek_change(self.peeked, self.peek_target().map(|t| t.0), self.peek_panel_hovered()) {
             Peek::Wait => self.after(Tick::Peek, 400),
             Peek::Switch => self.peek_now(),
@@ -479,6 +493,11 @@ impl App {
     }
 
     fn peek_target(&self) -> Option<(isize, isize)> {
+        if self.may_peek() {
+            if let Some(screen) = self.screens.iter().find(|s| s.corner_hovered) {
+                return Some((0, screen.show));
+            }
+        }
         let (input, slot, Some(place)) = self.hover.filter(|_| self.may_peek())? else { return None };
         let screen = &self.screens[self.index(input)?];
         match (slot, &screen.spot(slot, place)?.0.act) {
@@ -679,6 +698,11 @@ impl App {
             return self.show_folder(None);
         }
         let Some((slot, place)) = hit else {
+            if button == Button::Left && self.screens[n].on_desktop_corner(&self.st, x, y) {
+                win::capture(Some(h));
+                self.grab = Grab::DesktopCorner(h);
+                return;
+            }
             // Between the islands of a bar in one piece. Next to a panel this is outside, as anywhere else.
             if self.screens[n].on_band(&self.st, x, y) {
                 if button == Button::Right {
@@ -864,6 +888,12 @@ impl App {
             }
             Grab::Window => self.drop_window(),
             Grab::Tray => self.drop_tray(false),
+            Grab::DesktopCorner(win) if win == h && button == Button::Left => {
+                if self.screens[n].on_desktop_corner(&self.st, x, y) {
+                    self.show_desktop();
+                }
+            }
+            Grab::DesktopCorner(_) => {}
             _ => {}
         }
         // What was pressed may have taken the bar off this screen.
@@ -904,7 +934,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Tray => self.drop_tray(true),
-            Grab::Text(..) | Grab::Sheet(..) | Grab::Scroll(..) | Grab::Rim(..) | Grab::Beside => {}
+            Grab::Text(..) | Grab::Sheet(..) | Grab::Scroll(..) | Grab::Rim(..) | Grab::Beside | Grab::DesktopCorner(_) => {}
         }
     }
 
@@ -959,6 +989,10 @@ impl App {
             Slide::Recent => self.set(|c| c.bar.recent = (Bar::RECENT_MAX as f32 * v).round() as u8),
             Slide::Shadows => self.set(|c| c.look.shadows = (v * 20.0).round() * 5.0),
             Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() * 5.0),
+            Slide::GenieMs => self.set(|c| {
+                let raw = Look::GENIE_MIN as f32 + (Look::GENIE_MAX - Look::GENIE_MIN) as f32 * v;
+                c.look.genie_ms = ((raw / 5.0).round() * 5.0).clamp(Look::GENIE_MIN as f32, Look::GENIE_MAX as f32) as u16;
+            }),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }
     }

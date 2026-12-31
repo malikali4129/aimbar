@@ -17,8 +17,7 @@ const HEADER: f32 = 30.0;
 const FOLDER_COLS: usize = 4;
 pub const ROWS: usize = 7;
 const ROW: f32 = 50.0;
-/// The card next to the results: its picture, names and button, and a line for everything else that can be done.
-const CARD: f32 = 198.0;
+/// A line in the preview card next to the search results.
 const LINE: f32 = 34.0;
 /// What stands above the recent files and all apps.
 const HEADING: f32 = 34.0;
@@ -105,18 +104,15 @@ fn list_height(st: &State) -> f32 {
     pins_height(st, usize::MAX) + files_height(st) + apps
 }
 /// The first rows of pins, the recent files, and enough of all apps to see that there is more below.
+/// Keeps a Windows-like full height even when only a few apps are pinned or All apps is hidden.
 fn shown_height(st: &State) -> f32 {
     let (_, pins, apps) = shape(st);
-    pins_height(st, pins) + files_height(st) + if listed(st).is_empty() { 0.0 } else { HEADING + apps * TILE }
+    let content = pins_height(st, pins) + files_height(st) + if listed(st).is_empty() { 0.0 } else { HEADING + apps * TILE };
+    let full = HEADER + pins as f32 * TILE + HEADING + apps * TILE;
+    content.max(full)
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
-    if searching(st) {
-        let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
-        // Enough for any of them, so that it stays as it is while going through the list.
-        let list = st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
-        return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
-    }
     rest(st, ctx)
 }
 /// While nothing is looked for.
@@ -442,6 +438,9 @@ fn results(ui: &mut Ui, mut a: Rect) {
         return;
     }
     for (i, h) in st.results.iter().take(ROWS).enumerate() {
+        if a.h < ROW {
+            break;
+        }
         let r = a.cut_top(ROW);
         let q = r.inset(0.0, 1.5);
         if i == st.selected {
@@ -556,5 +555,42 @@ mod tests {
                 assert!(icons[0].bottom() < icons[2].y);
             }
         }
+    }
+
+    #[test]
+    fn start_keeps_full_height_with_few_pins_and_no_all_apps() {
+        let mut cfg = Config::default();
+        cfg.search.start_size = StartSize::Normal;
+        cfg.search.all_apps = false;
+        cfg.search.recent = false;
+        cfg.bar.pins = Some(vec!["Chrome".into(), "Microsoft.Windows.Explorer".into()]);
+        let st = state(cfg);
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let (_, pins, apps) = shape(&st);
+        let full = HEADER + pins as f32 * TILE + HEADING + apps * TILE;
+        assert!(size(&st, ctx).1 >= PAD + 48.0 + 12.0 + full + 10.0 + 40.0 + PAD);
+    }
+
+    #[test]
+    fn start_size_stays_fixed_while_searching() {
+        let mut st = state(Config::default());
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let idle = size(&st, ctx);
+        st.drafts.insert(Field::Search, smooth_core::edit::TextBox::new("term"));
+        let empty = size(&st, ctx);
+        st.results = (0..ROWS)
+            .map(|i| Hit {
+                title: format!("Result {i}"),
+                sub: String::new(),
+                kind: "App",
+                icon: IconRef::App(format!("app.{i}")),
+                act: Act::None,
+                more: vec![(g::FOLDER, "Open", Act::None), (g::COPY, "Copy", Act::None), (g::DELETE, "Remove", Act::None), (g::SETTINGS, "Settings", Act::None)],
+                score: 0,
+            })
+            .collect();
+        let many = size(&st, ctx);
+        assert_eq!(idle, empty);
+        assert_eq!(idle, many);
     }
 }

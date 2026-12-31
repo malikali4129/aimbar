@@ -2009,6 +2009,7 @@ impl App {
                 MotionSpeed::Snappy => Speed::Snappy,
             },
             reduced: !self.st.moves(),
+            genie_ms: cfg.look.genie_ms,
         };
         let round = cfg.bar.round_icons;
         self.st.colour(dark, accent);
@@ -2615,7 +2616,9 @@ impl App {
         (util::monitor_at(x, y) == s.m.id).then(|| s.along((x, y)))
     }
     pub fn at_edge(&self, s: &Overlay) -> bool {
-        self.depth(s).is_some_and(|d| (d as f32) <= (6.0 * s.scale).max(4.0)) && !s.spares(self.pointer())
+        let pos = self.pointer();
+        let (x, y) = s.desktop_point(pos.0, pos.1);
+        self.depth(s).is_some_and(|d| (d as f32) <= (6.0 * s.scale).max(4.0)) && !s.spares(pos) && !s.on_desktop_corner(&self.st, x, y)
     }
     fn near(&self, s: &Overlay) -> bool {
         // The pill of an upright bar can be much deeper than the others.

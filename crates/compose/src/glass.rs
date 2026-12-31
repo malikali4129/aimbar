@@ -452,7 +452,8 @@ impl Glass {
         go(&self.root, travel_axis, Some(0.18), 1.0, travel, Duration::ZERO)?;
         go(&self.root, pinch_axis, Some(0.10), 1.0, pinch, stagger)?;
         fade(&self.root, Some(0.0), 1.0, fade_time, Duration::ZERO)?;
-        self.in_until.set(Some(Instant::now() + stagger + fade_time));
+        let settle = travel.map_or(fade_time, |s| Duration::from_secs_f32((4.2 / (s.omega * s.zeta)).clamp(0.14, 1.2)));
+        self.in_until.set(Some(Instant::now() + stagger + settle.max(fade_time)));
         Ok(())
     }
     /// Genie-style warp closing back into a point: pinch axis narrows into a funnel first, travel axis pulls in behind it.

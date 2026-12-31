@@ -217,6 +217,10 @@ impl Motion {
     pub fn genie_fade(&self) -> Duration {
         self.time(112.0 * self.genie_scale())
     }
+    /// Approximate duration for the Genie open warp (used for DirectComposition thumbnail animations).
+    pub fn genie_open_time(&self) -> Duration {
+        self.time(self.genie_ms.max(80) as f32)
+    }
     /// Genie-style warp closing back into the triggering button: pinch axis narrows first,
     /// travel axis follows a moment later.
     pub fn genie_out(&self) -> (Duration, Duration) {

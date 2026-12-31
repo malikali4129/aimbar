@@ -204,6 +204,9 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
         }
     }
+    if let Some(s) = ["crop & lock", "crop", "pip", "mini-pip"].into_iter().filter_map(score).max() {
+        v.push(hit("Crop & Lock", smooth_core::APP, IconRef::Glyph(g::CROP), tr("Command"), Act::CropLock(None), s - 30));
+    }
     // "Windows recovery" is the page "Recovery", while "Windows Update" has it in its name.
     let bare = q.get(..8).filter(|w| w.eq_ignore_ascii_case("windows ")).map(|w| q[w.len()..].trim_start());
     for (name, also, url, glyph) in PAGES {

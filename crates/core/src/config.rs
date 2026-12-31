@@ -271,6 +271,7 @@ pub enum Tile {
     Theme,
     Screenshot,
     ColourPicker,
+    CropLock,
     NightLight,
     DarkMode,
     Airplane,
@@ -294,6 +295,7 @@ impl Tile {
         Tile::Theme,
         Tile::Screenshot,
         Tile::ColourPicker,
+        Tile::CropLock,
         Tile::NightLight,
         Tile::DarkMode,
         Tile::Airplane,
@@ -315,6 +317,37 @@ fn known<'a, D: Deserializer<'a>, T: DeserializeOwned>(d: D) -> Result<Vec<T>, D
     Ok(Vec::<toml::Value>::deserialize(d)?.into_iter().filter_map(|v| v.try_into().ok()).collect())
 }
 
+/// How Crop & Lock Mini-PiP presents the cropped region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CropMode {
+    /// Embeds the actual window cropped inside Mini-PiP for full mouse & keyboard control; falls back to Thumbnail if blocked.
+    #[default]
+    Interactive,
+    /// Live GPU-composited DWM thumbnail copy (read-only, original window stays free).
+    Thumbnail,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Crop {
+    pub mode: CropMode,
+    pub opacity: u8,
+    pub always_on_top: bool,
+    pub border: bool,
+}
+
+impl Crop {
+    pub const OPACITY_MIN: u8 = 40;
+    pub const OPACITY_MAX: u8 = 100;
+}
+
+impl Default for Crop {
+    fn default() -> Self {
+        Self { mode: CropMode::Interactive, opacity: 100, always_on_top: true, border: true }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -333,6 +366,7 @@ pub struct Config {
     pub feeds: Feeds,
     pub ai: Ai,
     pub tools: Tools,
+    pub crop: Crop,
 }
 
 /// Something of Windows another program can stand in for.
@@ -1070,9 +1104,10 @@ pub struct Ai {
     /// Read what the Claude app and Claude Code tell.
     pub claude: bool,
     pub codex: bool,
-    /// Ask Claude Code itself, which starts it for a moment. The same for Codex.
+    /// Ask Claude Code itself, which starts it for a moment. The same for Codex and Antigravity.
     pub ask_claude: bool,
     pub ask_codex: bool,
+    pub ask_antigravity: bool,
     /// Read what Orca writes down.
     pub orca: bool,
     /// Files and https addresses with numbers of one's own.
@@ -1206,7 +1241,7 @@ impl Default for QuickCfg {
     fn default() -> Self {
         use Tile::*;
         Self {
-            tiles: vec![Network, Bluetooth, Sound, Power, Quiet, Focus, Theme, Screenshot, ColourPicker, NightLight, Cast, Accessibility],
+            tiles: vec![Network, Bluetooth, Sound, Power, Quiet, Focus, Theme, Screenshot, ColourPicker, CropLock, NightLight, Cast, Accessibility],
             percent: false,
             all_screens: false,
             chime: false,
@@ -1331,6 +1366,7 @@ impl Default for Ai {
             codex: true,
             ask_claude: false,
             ask_codex: false,
+            ask_antigravity: false,
             orca: false,
             sources: vec![],
             number: Number::Fullest,
@@ -1398,6 +1434,7 @@ impl Config {
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
             tools: section(&t, "tools"),
+            crop: section(&t, "crop"),
         };
         // Up to 0.6 there was one row, and at its end the button for the desktop went to the corner by itself.
         if t.get("bar").is_some_and(|b| b.get("right").is_none()) && c.bar.order.last() == Some(&Island::ShowDesktop) {
@@ -1426,6 +1463,7 @@ impl Config {
         if !Calendar::MAIN.contains(&self.general.calendar) {
             self.general.calendar = Calendar::Gregorian;
         }
+        self.crop.opacity = self.crop.opacity.clamp(Crop::OPACITY_MIN, Crop::OPACITY_MAX);
         let size = &mut self.general.size;
         *size = if size.is_finite() { size.clamp(General::SIZE_MIN, General::SIZE_MAX).round() } else { 100.0 };
         self.bar.repair();
@@ -1900,7 +1938,23 @@ mod tests {
     #[test]
     fn no_program_is_asked_unless_somebody_wants_it() {
         let ai = |s: &str| Config::parse(s).ai;
-        assert!(!ai("[ai]\ncodex = false\n").ask_claude && !ai("").ask_codex && !ai("").orca && ai("[ai]\nask_codex = true\n").ask_codex);
+        assert!(
+            !ai("[ai]\ncodex = false\n").ask_claude
+                && !ai("").ask_codex
+                && !ai("").ask_antigravity
+                && !ai("").orca
+                && ai("[ai]\nask_codex = true\n").ask_codex
+                && ai("[ai]\nask_antigravity = true\n").ask_antigravity
+        );
+    }
+    #[test]
+    fn crop_settings_default_and_clamp() {
+        let d = Config::default().crop;
+        assert_eq!((d.mode, d.opacity, d.always_on_top, d.border), (CropMode::Interactive, 100, true, true));
+        let lo = Config::parse("[crop]\nmode = \"thumbnail\"\nopacity = 10\nalways_on_top = false\nborder = false\n").crop;
+        assert_eq!((lo.mode, lo.opacity, lo.always_on_top, lo.border), (CropMode::Thumbnail, Crop::OPACITY_MIN, false, false));
+        let hi = Config::parse("[crop]\nopacity = 250\n").crop;
+        assert_eq!(hi.opacity, Crop::OPACITY_MAX);
     }
     #[test]
     fn limits_count_down_unless_told_otherwise() {

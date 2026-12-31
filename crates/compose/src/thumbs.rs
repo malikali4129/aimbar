@@ -1,6 +1,7 @@
 //! Live pictures of other windows, drawn by the window manager on top of everything else in ours.
 use smooth_shapes::{rect, Rect};
 use std::ffi::c_void;
+use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::*;
@@ -124,6 +125,9 @@ impl Thumbs {
         if self.wanted == list {
             return;
         }
+        if let Some(t) = &self.tree {
+            reset_host(t);
+        }
         self.apply(list, radius, true);
         let mut rebuilt = false;
         loop {
@@ -165,6 +169,94 @@ impl Thumbs {
     pub fn any(&self, list: &[(isize, Rect)]) -> bool {
         self.shown.iter().any(|p| list.iter().any(|l| l.0 == p.source))
     }
+    /// Show rounded DirectComposition thumbnails warped into place with the Genie open animation.
+    /// Returns `false` if rounded DirectComposition thumbnails are unavailable (caller should fall back to delayed `show`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_genie(&mut self, list: &[(isize, Rect)], radius: f32, from: (f32, f32), upright: bool, dur: Duration, stagger: Duration, fade: Duration) -> bool {
+        if list.is_empty() || dur.is_zero() {
+            return false;
+        }
+        if !self.healthy() {
+            self.recover();
+        }
+        self.apply(list, radius, true);
+        let has_rounded = self.shown.iter().any(|p| p.page.is_some());
+        let Some(t) = self.tree.as_ref().filter(|_| has_rounded) else {
+            self.clear();
+            return false;
+        };
+        let ok = unsafe {
+            (|| -> Result<()> {
+                let scale = t.dev.CreateScaleTransform()?;
+                scale.SetCenterX2(from.0)?;
+                scale.SetCenterY2(from.1)?;
+                let travel = genie_anim(&t.dev, 0.18, 1.0, Duration::ZERO, dur, true)?;
+                let pinch = genie_anim(&t.dev, 0.10, 1.0, stagger, dur, true)?;
+                if upright {
+                    scale.SetScaleX(&travel)?;
+                    scale.SetScaleY(&pinch)?;
+                } else {
+                    scale.SetScaleY(&travel)?;
+                    scale.SetScaleX(&pinch)?;
+                }
+                let fx = t.dev.CreateEffectGroup()?;
+                let opacity = genie_anim(&t.dev, 0.0, 1.0, Duration::ZERO, fade.max(Duration::from_millis(1)), true)?;
+                fx.SetOpacity(&opacity)?;
+                t.host.SetTransform(&scale)?;
+                t.host.SetEffect(&fx)?;
+                t.dev.Commit()
+            })()
+            .is_ok()
+        };
+        if !ok {
+            self.recover();
+            return false;
+        }
+        self.wanted.clear();
+        self.wanted.extend_from_slice(list);
+        true
+    }
+    /// Warp currently visible rounded thumbnails back into `to` in lockstep with the Genie close animation.
+    /// Returns `true` if the closing animation started (caller should call `clear()` after `dur + stagger`).
+    pub fn genie_out(&mut self, to: (f32, f32), upright: bool, dur: Duration, stagger: Duration) -> bool {
+        if self.shown.is_empty() || dur.is_zero() || !self.shown.iter().any(|p| p.page.is_some()) {
+            self.clear();
+            return false;
+        }
+        let Some(t) = self.tree.as_ref().filter(|t| t.valid()) else {
+            self.clear();
+            return false;
+        };
+        let ok = unsafe {
+            (|| -> Result<()> {
+                let scale = t.dev.CreateScaleTransform()?;
+                scale.SetCenterX2(to.0)?;
+                scale.SetCenterY2(to.1)?;
+                let pinch = genie_anim(&t.dev, 1.0, 0.08, Duration::ZERO, dur, false)?;
+                let travel = genie_anim(&t.dev, 1.0, 0.12, stagger, dur, false)?;
+                if upright {
+                    scale.SetScaleY(&pinch)?;
+                    scale.SetScaleX(&travel)?;
+                } else {
+                    scale.SetScaleX(&pinch)?;
+                    scale.SetScaleY(&travel)?;
+                }
+                let fx = t.dev.CreateEffectGroup()?;
+                let opacity = genie_anim(&t.dev, 1.0, 0.0, Duration::ZERO, dur + stagger, false)?;
+                fx.SetOpacity(&opacity)?;
+                t.host.SetTransform(&scale)?;
+                t.host.SetEffect(&fx)?;
+                t.dev.Commit()
+            })()
+            .is_ok()
+        };
+        if !ok {
+            self.clear();
+            return false;
+        }
+        self.wanted.clear();
+        true
+    }
     pub fn clear(&mut self) {
         self.wanted.clear();
         if self.shown.is_empty() {
@@ -177,6 +269,7 @@ impl Thumbs {
             self.drop_pic(p);
         }
         if let Some(t) = &self.tree {
+            reset_host(t);
             if !t.valid() || unsafe { t.dev.Commit() }.is_err() {
                 self.tree = None;
             }
@@ -256,6 +349,34 @@ impl Pic {
                 }
             };
         }
+    }
+}
+
+fn reset_host(t: &Tree) {
+    unsafe {
+        let _ = t.host.SetTransform(None::<&IDCompositionTransform>);
+        let _ = t.host.SetEffect(None::<&IDCompositionEffect>);
+    }
+}
+
+fn genie_anim(dev: &IDCompositionDesktopDevice, from: f32, to: f32, delay: Duration, dur: Duration, ease_out: bool) -> Result<IDCompositionAnimation> {
+    unsafe {
+        let a = dev.CreateAnimation()?;
+        let t0 = delay.as_secs_f64();
+        let dt = dur.as_secs_f64().max(0.01);
+        let d = to - from;
+        if t0 > 0.0 {
+            a.AddCubic(0.0, from, 0.0, 0.0, 0.0)?;
+        }
+        if ease_out {
+            // Cubic ease-out: fast start, smooth soft landing.
+            a.AddCubic(t0, from, 3.0 * d / dt as f32, -3.0 * d / (dt * dt) as f32, d / (dt * dt * dt) as f32)?;
+        } else {
+            // Cubic ease-in: pulls gently into the bar funnel.
+            a.AddCubic(t0, from, 0.0, 0.0, d / (dt * dt * dt) as f32)?;
+        }
+        a.End(t0 + dt, to)?;
+        Ok(a)
     }
 }
 

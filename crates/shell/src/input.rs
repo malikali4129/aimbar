@@ -12,7 +12,7 @@ use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev, Touch};
 use smooth_compose::reading::starts_rtl;
-use smooth_core::config::{Bar, General, Island, Look, Scrolling, TrayDrop, Wheel};
+use smooth_core::config::{Bar, Crop, General, Island, Look, Scrolling, TrayDrop, Wheel};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::finger::{self, Finger, Lift, Step, Under};
 use smooth_core::i18n::{plural, tr};
@@ -995,6 +995,10 @@ impl App {
             Slide::GenieMs => self.set(|c| {
                 let raw = Look::GENIE_MIN as f32 + (Look::GENIE_MAX - Look::GENIE_MIN) as f32 * v;
                 c.look.genie_ms = ((raw / 5.0).round() * 5.0).clamp(Look::GENIE_MIN as f32, Look::GENIE_MAX as f32) as u16;
+            }),
+            Slide::CropOpacity => self.set(|c| {
+                let raw = Crop::OPACITY_MIN as f32 + (Crop::OPACITY_MAX - Crop::OPACITY_MIN) as f32 * v;
+                c.crop.opacity = ((raw / 5.0).round() * 5.0).clamp(Crop::OPACITY_MIN as f32, Crop::OPACITY_MAX as f32) as u8;
             }),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }

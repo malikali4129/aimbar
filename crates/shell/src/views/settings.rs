@@ -435,6 +435,10 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "switcher.place",
             "switcher.by_click",
             "switcher.this_screen",
+            "crop.mode",
+            "crop.opacity",
+            "crop.always_on_top",
+            "crop.border",
         ],
         Page::Home => &[
             "home.media",
@@ -483,7 +487,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "alerts.downloads",
         ],
         Page::Keys => &["general.win_key", "general.alt_tab", "general.media_keys", "general.clips_key", "general.search_key", "switcher.same_app"],
-        Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.ask_claude", "ai.ask_codex", "ai.orca", "ai.number", "ai.both", "ai.count", "ai.detail", "ai.grouped", "ai.warn"],
+        Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.ask_claude", "ai.ask_codex", "ai.ask_antigravity", "ai.orca", "ai.number", "ai.both", "ai.count", "ai.detail", "ai.grouped", "ai.warn"],
         Page::Feeds => &["weather.units", "weather.air"],
         Page::Privacy => &["feeds.clipboard", "feeds.skip_secrets", "feeds.forget_days", "feeds.remember"],
         Page::About => &["general.updates"],
@@ -981,6 +985,17 @@ fn apps(l: &mut List) {
     l.toggle(tr("Round off square icons"), "", cfg.bar.round_icons, |c| c.bar.round_icons ^= true);
     l.pick(tr("Marks under open apps"), "", picks!(cfg.bar.marks, bar.marks; tr("Dots") => Marks::Dots, tr("Lines") => Marks::Lines, tr("Off") => Marks::None));
     switcher(l);
+    l.section("Crop & Lock Mini-PiP");
+    l.pick(
+        "Mode",
+        "Interactive controls the cropped app directly; Thumbnail keeps a live copy",
+        picks!(cfg.crop.mode, crop.mode; "Interactive" => CropMode::Interactive, "Thumbnail" => CropMode::Thumbnail),
+    );
+    let op_pos = (cfg.crop.opacity.saturating_sub(Crop::OPACITY_MIN)) as f32 / (Crop::OPACITY_MAX - Crop::OPACITY_MIN) as f32;
+    l.amount("Default opacity", &format!("{}%", cfg.crop.opacity), op_pos, Slide::CropOpacity);
+    l.toggle("Always on top", "Keep floating Mini-PiP windows above other apps", cfg.crop.always_on_top, |c| c.crop.always_on_top ^= true);
+    l.toggle("Accent border", "Highlight the Mini-PiP frame with your accent colour", cfg.crop.border, |c| c.crop.border ^= true);
+    l.button("Crop & Lock", "Drag any region of a window into a floating Mini-PiP", "Start", Act::CropLock(None));
     // Those that were chosen stay in the list while they are closed, or they could not be switched off.
     let closed = cfg.bar.always_show.iter().filter(|id| !st.left_out.iter().any(|a| a.0 == **id)).map(|id| (id, None));
     let apps: Vec<_> = st.left_out.iter().map(|(id, why)| (id, Some(*why))).chain(closed).collect();
@@ -1223,6 +1238,17 @@ fn keys(l: &mut List) {
 
 /// How it went when a program was asked for its limits.
 fn asked(o: Outcome, who: Who) -> String {
+    if who == Who::Antigravity {
+        return match o {
+            Outcome::None | Outcome::Limits => "Reads live Antigravity App & IDE quotas via agy (costs 0 tokens)",
+            Outcome::Missing => "Antigravity CLI (agy.exe) was not found on this PC",
+            Outcome::Old => "Please update Antigravity CLI (agy.exe)",
+            Outcome::Silent => "Antigravity did not answer. Aimbar will try again",
+            Outcome::Nothing => "No Antigravity limits returned. Sign in to Antigravity App or IDE",
+            Outcome::Spent => "Stopped until Aimbar restarts",
+        }
+        .into();
+    }
     match o {
         Outcome::None | Outcome::Limits => tr("Starts it for a moment now and then. That costs nothing from the limit"),
         Outcome::Missing if who == Who::Claude => tr("Claude Code was not found on this computer"),
@@ -1277,6 +1303,7 @@ fn ai(l: &mut List) {
         c.ai.ask_codex = !(c.ai.codex && c.ai.ask_codex);
         c.ai.codex |= c.ai.ask_codex;
     });
+    l.toggle("Antigravity", &asked(st.found.asked[Who::Antigravity as usize], Who::Antigravity), cfg.ai.ask_antigravity, |c| c.ai.ask_antigravity ^= true);
     for (i, s) in cfg.ai.sources.iter().enumerate() {
         let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
         let sub = match st.found.own.get(i) {

@@ -205,6 +205,7 @@ pub enum Slide {
     Shadows,
     Corners,
     GenieMs,
+    CropOpacity,
     IconSize,
     Growth,
     Recent,
@@ -410,6 +411,7 @@ pub enum Act {
     LookForUpdate,
     Update,
     ColorPicker,
+    CropLock(Option<isize>),
     Quit,
     RestartExplorer,
 }

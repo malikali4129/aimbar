@@ -93,6 +93,11 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             v.push(i(g::HIDE, tr("Hide from the bar"), Act::HideApp(id.clone())));
             if open {
                 v.push(None);
+                if windows == 1 {
+                    if let Some(w) = st.windows_on(id, ctx.monitor).first() {
+                        v.push(i(g::CROP, "Crop & Lock", Act::CropLock(Some(w.hwnd))));
+                    }
+                }
                 // Explorer is also the desktop.
                 if !id.eq_ignore_ascii_case(smooth_core::tasks::EXPLORER) {
                     v.push(bad(g::STOP, tr("End task"), Act::EndTask(id.clone())));
@@ -105,6 +110,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
         Menu::One(id, window) => {
             let mut v = items(st, ctx, &Menu::App(id.clone()));
             if st.windows_on(id, ctx.monitor).len() > 1 {
+                v.push(i(g::CROP, "Crop & Lock", Act::CropLock(Some(*window))));
                 v.push(i(g::CLOSE, tr("Close window"), Act::CloseWindow(*window)));
             }
             v
@@ -179,6 +185,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                 i(g::ISLANDS, tr("What is on the bar"), Act::Open(What::Settings(Page::Islands))),
                 None,
+                i(g::CROP, "Crop & Lock", Act::CropLock(None)),
                 i(g::SPEED, tr("Task Manager"), Act::Url(smooth_platform::util::system("taskmgr.exe"))),
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
                 None,

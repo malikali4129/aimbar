@@ -262,6 +262,7 @@ pub struct Overlay {
     lens: Lens,
     thumbs: Thumbs,
     thumbs_at: Option<Instant>,
+    thumbs_clear_at: Option<Instant>,
     thumbs_for: Vec<(isize, Rect)>,
     strip: Option<Strip>,
     strip_tries: u8,
@@ -367,6 +368,7 @@ impl Overlay {
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
             thumbs_at: None,
+            thumbs_clear_at: None,
             thumbs_for: vec![],
             strip: None,
             strip_tries: 0,
@@ -814,6 +816,8 @@ impl Overlay {
             let pt = if p.from.w > 0.0 || p.from.h > 0.0 { p.from.center_point() } else { foot(r) };
             (pt.0 * self.scale, pt.1 * self.scale)
         };
+        let mut pop_genie_in: Option<(f32, f32)> = None;
+        let mut pop_genie_out: Option<((f32, f32), Duration, Duration)> = None;
         let slots = [
             (&mut self.pop, popover, grows),
             (&mut self.sheet, sheet, if at_bar { grow } else { (0.5, 0.5) }),
@@ -822,7 +826,7 @@ impl Overlay {
             (&mut self.note, card, (0.5, 0.5)),
             (&mut self.tip, tip, grow),
         ];
-        for (slot, want, anchor) in slots {
+        for (slot_idx, (slot, want, anchor)) in slots.into_iter().enumerate() {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
                     let r = rect_of(&p);
@@ -891,6 +895,9 @@ impl Overlay {
                     if genie_panel(&p.what) {
                         let at = origin(&p, r);
                         self.pop_origin = Some(at);
+                        if slot_idx == 0 {
+                            pop_genie_in = Some(at);
+                        }
                         let (travel, pinch, stagger) = motion.genie_in();
                         note(s.glass.genie_in(at, edge.upright(), travel, pinch, stagger, motion.genie_fade()));
                         *slot = Some(s);
@@ -915,7 +922,13 @@ impl Overlay {
                             Some(to) => s.fold(motion, Some(to)),
                             None if genie_panel(&s.what) => {
                                 let (time, stagger) = motion.genie_out();
-                                s.glass.genie_out(self.pop_origin.take(), edge.upright(), time, stagger)
+                                let to = self.pop_origin.take();
+                                if slot_idx == 0 {
+                                    if let Some(pt) = to {
+                                        pop_genie_out = Some((pt, time, stagger));
+                                    }
+                                }
+                                s.glass.genie_out(to, edge.upright(), time, stagger)
                             }
                             None => s.glass.pop_out(motion.popover().mul_f32(0.8)),
                         },
@@ -927,7 +940,7 @@ impl Overlay {
         }
         note(self.haul(st, motion, shown.cargo.as_ref(), dirty));
         if self.cargo.is_none() {
-            self.pictures(motion);
+            self.pictures(motion, pop_genie_in, pop_genie_out);
         }
         if !st.cfg.bar.desktop_corner && self.corner_hovered {
             self.hover_desktop_corner(st, motion, false);
@@ -1085,9 +1098,33 @@ impl Overlay {
     }
     /// Live pictures of windows belong to the compositor, not to our glass, so they are placed by hand. They
     /// cannot travel with it: they go when it sets out, and come when it is there.
-    fn pictures(&mut self, motion: Motion) {
+    fn pictures(&mut self, motion: Motion, genie_in: Option<(f32, f32)>, genie_out: Option<((f32, f32), Duration, Duration)>) {
         let list = self.wanted_pictures();
         let now = Instant::now();
+        if let Some(at) = genie_in.filter(|_| !list.is_empty() && !motion.reduced) {
+            self.thumbs_clear_at = None;
+            self.thumbs_at = None;
+            self.thumbs_for.clear();
+            let (_, _, stagger) = motion.genie_in();
+            let dur = motion.genie_open_time();
+            if self.thumbs.show_genie(&list, 9.0 * self.scale, at, self.edge.upright(), dur, stagger, motion.genie_fade()) {
+                return;
+            }
+        } else if list.is_empty() {
+            if let Some((to, time, stagger)) = genie_out.filter(|_| !motion.reduced) {
+                self.thumbs_at = None;
+                self.thumbs_for.clear();
+                if self.thumbs.genie_out(to, self.edge.upright(), time, stagger) {
+                    self.thumbs_clear_at = Some(now + time + stagger);
+                    return;
+                }
+                self.thumbs.clear();
+                return;
+            }
+        } else if self.thumbs_clear_at.is_some() {
+            self.thumbs_clear_at = None;
+            self.thumbs.clear();
+        }
         let there = self.pop.as_ref().map_or(Duration::ZERO, |s| s.glass.left(now));
         let delay = if self.sheet.is_some() { motion.content_out() / 2 } else { motion.popover().max(there) };
         match plan_thumbs(&list, self.thumbs.shows(&list), self.thumbs_at, &self.thumbs_for, now, delay) {
@@ -1643,6 +1680,7 @@ impl Overlay {
             || self.held.is_some()
             || self.spinner.is_some()
             || self.spotlight.is_some()
+            || self.thumbs_clear_at.is_some()
             || !self.fading_desk.is_empty()
             || self.target.iter().flatten().any(|f| f.at().is_some())
             || (self.corner_hovered && self.edge != Edge::Bottom);
@@ -1695,6 +1733,11 @@ impl Overlay {
         if gone {
             self.freshen();
         }
+        if self.thumbs_clear_at.is_some_and(|t| now >= t) {
+            self.thumbs_clear_at = None;
+            self.thumbs.clear();
+        }
+        soon(self.thumbs_clear_at);
         if self.thumbs_at.is_some_and(|t| now >= t) {
             self.thumbs_at = None;
             self.thumbs_for.clear();

@@ -761,6 +761,10 @@ impl App {
                 self.close(false);
                 crate::pick::colour(&self.link);
             }
+            Act::CropLock(target) => {
+                self.close(false);
+                crate::crop::start(target, self.st.pal.accent, self.st.cfg.crop.clone());
+            }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();

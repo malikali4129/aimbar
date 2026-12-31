@@ -150,6 +150,7 @@ pub fn tile(t: Tile) -> (char, &'static str) {
         Tile::Theme => (g::BRUSH, tr("Theme")),
         Tile::Screenshot => (g::PICTURE, tr("Screenshot")),
         Tile::ColourPicker => (g::PICKER, tr("Colour picker")),
+        Tile::CropLock => (g::CROP, "Crop & Lock"),
         Tile::NightLight => (g::NIGHT, tr("Night light")),
         Tile::DarkMode => (g::CONTRAST, tr("Dark mode")),
         Tile::Airplane => (g::AIRPLANE, tr("Airplane mode")),
@@ -415,6 +416,7 @@ fn small_tile(ui: &mut Ui, r: Rect, t: Tile) {
         }
         Tile::Screenshot => (None, Act::Url("ms-screenclip:".into())),
         Tile::ColourPicker => (None, Act::ColorPicker),
+        Tile::CropLock => (None, Act::CropLock(None)),
         Tile::NightLight => (st.night, st.night.map_or(page(t), |on| Act::Night(!on))),
         Tile::DarkMode => (Some(st.all_dark), Act::AllDark(!st.all_dark)),
         Tile::Airplane => (st.net.airplane, st.net.airplane.map_or(page(t), |on| Act::Airplane(!on))),

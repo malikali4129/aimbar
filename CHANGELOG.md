@@ -3,6 +3,17 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.6
+
+### New
+
+- **Crop & Lock Mini-PiP:** drag across any region of a window to float it as an interactive controllable viewport (reparented with full mouse/keyboard control and clean restore on close) or a live always-on-top DWM thumbnail (`Tab` in selector or `CTRL`/`VIEW` in the header to switch). Available from Quick Settings, Start search (`crop` / `pip`), the bar menu, and app/window menus, with dedicated settings under Settings → Apps and windows.
+- **Antigravity AI limits:** native **Antigravity** toggle under Settings → AI limits monitoring live Antigravity App, IDE, and CLI quotas (5-hour and weekly model groups) via zero-token `agy usage --json`.
+
+### Better
+
+- Window preview hover thumbnails now animate directly inside the Genie open and close warps via DirectComposition instead of popping in early.
+
 ## 0.7.5
 
 ### Better

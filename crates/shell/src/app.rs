@@ -3821,6 +3821,7 @@ impl App {
     }
     fn leave(&mut self) {
         self.end_peek();
+        crate::crop::close_all();
         wins::let_banner();
         // From now on nobody is told that this copy is running, so another one can take its place.
         win::destroy(self.host);

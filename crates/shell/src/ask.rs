@@ -13,11 +13,15 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const AGAIN: i64 = 600;
 /// The same while they are only on the bar.
 const WATCH: i64 = 1800;
+/// Antigravity `agy usage --json` returns in <1s with zero tokens, so it refreshes faster.
+const AGY_AGAIN: i64 = 60;
+const AGY_WATCH: i64 = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Who {
     Claude,
     Codex,
+    Antigravity,
 }
 /// How the last question went.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,26 +53,37 @@ struct Memory {
     /// When it was last asked, however that went.
     at: Option<i64>,
     outcome: Outcome,
-    plan: Option<Plan>,
+    plans: Vec<Plan>,
 }
-static MEMORY: [Mutex<Memory>; 2] = [const { Mutex::new(Memory::NEW) }; 2];
+static MEMORY: [Mutex<Memory>; 3] = [const { Mutex::new(Memory::NEW) }; 3];
 
 impl Memory {
-    const NEW: Memory = Memory { at: None, outcome: Outcome::None, plan: None };
+    const NEW: Memory = Memory { at: None, outcome: Outcome::None, plans: vec![] };
     /// Whether to ask now. `seen`: how old the newest numbers are, whoever they come from.
-    fn due(&self, now: i64, seen: Option<i64>, by: Audience) -> bool {
+    fn due(&self, who: Who, now: i64, seen: Option<i64>, by: Audience) -> bool {
+        let (again, watch) = if who == Who::Antigravity { (AGY_AGAIN, AGY_WATCH) } else { (AGAIN, WATCH) };
         let within = |time: i64| [self.at, seen].into_iter().flatten().any(|t| (0..time).contains(&(now - t)));
         self.outcome != Outcome::Spent
             && match by {
                 Audience::Nobody => false,
-                Audience::Bar => !within(WATCH),
-                Audience::Panel => !within(AGAIN),
+                Audience::Bar => !within(watch),
+                Audience::Panel => !within(again),
             }
+    }
+    fn heard_plans(&mut self, answer: Result<Vec<Plan>, Outcome>) {
+        self.outcome = match answer {
+            Ok(plans) if !plans.is_empty() => {
+                self.plans = plans;
+                Outcome::Limits
+            }
+            Ok(_) => Outcome::Nothing,
+            Err(o) => o,
+        };
     }
     fn heard(&mut self, answer: Result<Report, Outcome>) {
         self.outcome = match answer {
             Ok(Report::Limits(p)) => {
-                self.plan = Some(p);
+                self.plans = vec![p];
                 Outcome::Limits
             }
             Ok(Report::Nothing) => Outcome::Nothing,
@@ -79,9 +94,9 @@ impl Memory {
 }
 
 /// What is known from asking so far.
-pub fn known(who: Who) -> (Option<Plan>, Outcome) {
+pub fn known(who: Who) -> (Vec<Plan>, Outcome) {
     let m = MEMORY[who as usize].lock().unwrap();
-    (m.plan.clone(), m.outcome)
+    (m.plans.clone(), m.outcome)
 }
 /// It was switched off, or somebody else has signed in: the next question is the first again. Unless questions cost something.
 pub fn forget(who: Who) {
@@ -95,15 +110,21 @@ pub fn ask(who: Who, seen: Option<i64>, by: Audience) -> bool {
     {
         let mut m = MEMORY[who as usize].lock().unwrap();
         let now = util::now();
-        if !m.due(now, seen, by) {
+        if !m.due(who, now, seen, by) {
             return false;
         }
         // Nobody else asks while this one waits for the answer.
         m.at = Some(now);
     }
+    if who == Who::Antigravity {
+        let answer = find_antigravity().ok_or(Outcome::Missing).and_then(|exe| antigravity(&exe, &util::data_dir(), PATIENCE));
+        MEMORY[who as usize].lock().unwrap().heard_plans(answer);
+        return true;
+    }
     let answer = match who {
         Who::Claude => find_claude().and_then(|exe| claude(&exe, &util::data_dir(), PATIENCE)),
         Who::Codex => find_codex().ok_or(Outcome::Missing).and_then(|exe| codex(&exe, &util::data_dir(), PATIENCE)),
+        Who::Antigravity => unreachable!(),
     };
     MEMORY[who as usize].lock().unwrap().heard(answer);
     true
@@ -207,6 +228,36 @@ fn claude_places() -> Vec<PathBuf> {
     all.retain(|p| p.is_file());
     all
 }
+/// Antigravity CLI (`agy.exe`) reports live quotas for both Antigravity App and Antigravity IDE with zero tokens.
+fn antigravity(exe: &Path, dir: &Path, time: Duration) -> Result<Vec<Plan>, Outcome> {
+    let mut all = String::new();
+    let done = talk(exe, &["usage", "--json"], dir, time, None, |line| {
+        all += line;
+        all.push('\n');
+        Next::Listen
+    });
+    let plans = usage::own(&all, "antigravity", util::now());
+    if !plans.is_empty() {
+        Ok(plans)
+    } else if done.is_ok() && all.contains("\"groups\"") {
+        Err(Outcome::Nothing)
+    } else {
+        Err(Outcome::Silent)
+    }
+}
+/// Find the newest `agy.exe` across Antigravity App, IDE, and CLI locations.
+fn find_antigravity() -> Option<PathBuf> {
+    let mut all: Vec<PathBuf> = commands().iter().map(|d| d.join("agy.exe")).collect();
+    if let Some(home) = var("USERPROFILE") {
+        all.push(home.join(r".gemini\bin\agy.exe"));
+    }
+    if let Some(local) = var("LOCALAPPDATA") {
+        for rel in [r"Programs\antigravity\bin\agy.exe", r"Programs\Antigravity\bin\agy.exe", r"Programs\antigravity\resources\bin\agy.exe", r"Programs\Antigravity\resources\app\bin\agy.exe"] {
+            all.push(local.join(rel));
+        }
+    }
+    all.into_iter().filter(|p| p.is_file()).filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p))).max().map(|x| x.1)
+}
 /// The Codex that was installed last. Its file does not say which version it is.
 fn find_codex() -> Option<PathBuf> {
     let mut all: Vec<PathBuf> = commands().iter().map(|d| d.join("codex.exe")).filter(|p| p.is_file()).collect();
@@ -236,17 +287,20 @@ mod tests {
 
     #[test]
     fn asks_only_when_it_is_worth_it() {
-        let due = |at, outcome, seen, by| Memory { at, outcome, plan: None }.due(5000, seen, by);
-        assert!(due(None, Outcome::None, None, Audience::Bar) && due(None, Outcome::None, Some(4000), Audience::Panel));
-        assert!(!due(None, Outcome::None, None, Audience::Nobody), "nobody sees it");
-        assert!(!due(None, Outcome::None, Some(4500), Audience::Panel), "somebody else has just told");
+        let due = |who, at, outcome, seen, by| Memory { at, outcome, plans: vec![] }.due(who, 5000, seen, by);
+        assert!(due(Who::Claude, None, Outcome::None, None, Audience::Bar) && due(Who::Claude, None, Outcome::None, Some(4000), Audience::Panel));
+        assert!(!due(Who::Claude, None, Outcome::None, None, Audience::Nobody), "nobody sees it");
+        assert!(!due(Who::Claude, None, Outcome::None, Some(4500), Audience::Panel), "somebody else has just told");
         // A failure waits as long as an answer does.
         for o in [Outcome::Limits, Outcome::Missing, Outcome::Silent, Outcome::Nothing] {
-            assert!(!due(Some(4500), o, None, Audience::Panel) && due(Some(4400), o, None, Audience::Panel), "{o:?}");
+            assert!(!due(Who::Claude, Some(4500), o, None, Audience::Panel) && due(Who::Claude, Some(4400), o, None, Audience::Panel), "{o:?}");
         }
-        assert!(due(Some(3200), Outcome::Limits, None, Audience::Bar) && !due(Some(3201), Outcome::Limits, None, Audience::Bar), "every half hour on the bar");
-        assert!(due(Some(9000), Outcome::Limits, Some(9000), Audience::Panel), "the clock was set back");
-        assert!(!due(Some(0), Outcome::Spent, None, Audience::Panel), "never again");
+        assert!(due(Who::Claude, Some(3200), Outcome::Limits, None, Audience::Bar) && !due(Who::Claude, Some(3201), Outcome::Limits, None, Audience::Bar), "every half hour on the bar");
+        assert!(due(Who::Claude, Some(9000), Outcome::Limits, Some(9000), Audience::Panel), "the clock was set back");
+        assert!(!due(Who::Claude, Some(0), Outcome::Spent, None, Audience::Panel), "never again");
+        // Antigravity refreshes faster because `agy usage --json` spends zero tokens.
+        assert!(!due(Who::Antigravity, Some(4950), Outcome::Limits, None, Audience::Panel) && due(Who::Antigravity, Some(4930), Outcome::Limits, None, Audience::Panel));
+        assert!(!due(Who::Antigravity, Some(4750), Outcome::Limits, None, Audience::Bar) && due(Who::Antigravity, Some(4690), Outcome::Limits, None, Audience::Bar));
     }
     #[test]
     fn takes_the_newest_program_that_knows_the_question() {
@@ -273,7 +327,7 @@ mod tests {
             let (exe, dir) = fake(name, &format!("echo %*>>\"%~dp0asked.txt\"\r\necho {says}"));
             let mut m = Memory::NEW;
             for now in [10_000, 20_000, 30_000] {
-                if m.due(now, None, Audience::Panel) {
+                if m.due(Who::Claude, now, None, Audience::Panel) {
                     m.at = Some(now);
                     m.heard(claude(&exe, &dir, LONG));
                 }
@@ -322,5 +376,18 @@ Start-Sleep 300"#;
         below(dir.clone(), 8, &mut found);
         assert_eq!(found, [deep.join("codex.exe")]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn parses_antigravity_usage_json_groups() {
+        let sample = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.8,"reset_time":"2027-01-07T13:30:57Z"},{"window":"5h","remaining_fraction":0.75,"reset_time":"2026-12-31T23:30:57Z"}]},{"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":1},{"window":"5h","remaining_fraction":0.5}]}]}}}"#;
+        let plans = usage::own(sample, "antigravity", 123);
+        assert_eq!(plans.len(), 2);
+        assert_eq!(plans[0].maker, "Antigravity");
+        assert_eq!(plans[0].name, "Gemini Models");
+        assert_eq!(plans[0].windows.len(), 2);
+        assert!((plans[0].windows[0].used - 25.0).abs() < 0.01);
+        assert!((plans[0].windows[1].used - 20.0).abs() < 0.01);
+        assert_eq!(plans[1].name, "Claude and GPT models");
+        assert!((plans[1].windows[0].used - 50.0).abs() < 0.01);
     }
 }

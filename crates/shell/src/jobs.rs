@@ -118,6 +118,8 @@ pub enum Msg {
     Fetched(f32),
     /// It is in place, or what went wrong.
     Updated(Result<(), String>),
+    /// Interactive first-run install completed.
+    InstallDone(Result<(), String>),
     /// The agents of a program, if they could be read, and the files that tell about them where they are not always the same.
     Agents(Maker, Option<Vec<Agent>>, Vec<PathBuf>),
     /// The desktop picture of every screen, the accent colour of the main one, and blurred pictures for the glass.

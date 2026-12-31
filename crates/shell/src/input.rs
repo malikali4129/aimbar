@@ -682,6 +682,9 @@ impl App {
                 return self.leave_menu();
             }
         }
+        if matches!(self.panel(), Some(What::Install(_))) && !matches!(hit, Some((Slot::Sheet, _))) {
+            return;
+        }
         if beside(self.panel(), hit) {
             self.end_switch(true);
             win::capture(Some(h));
@@ -1481,6 +1484,9 @@ impl App {
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
             VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN if ctrl && !menu && self.move_tile(k) => return,
+            VK_ESCAPE if matches!(self.panel(), Some(What::Install(InstallStage::Spinning))) => return,
+            VK_ESCAPE if matches!(self.panel(), Some(What::Install(InstallStage::Ready))) => return self.skip_install_animation(),
+            VK_ESCAPE if matches!(self.panel(), Some(What::Install(InstallStage::Welcome))) => return self.finish_install_welcome(),
             VK_ESCAPE if menu => return self.leave_menu(),
             VK_ESCAPE if self.st.start_folder.is_some() => {
                 if self.st.field == Some(Field::FolderName) {
@@ -1532,6 +1538,10 @@ impl App {
                 } else if let Some(What::Welcome(n)) = self.panel() {
                     let next = if *n < 2 { Act::Open(What::Welcome(n + 1)) } else { Act::Close };
                     self.act(next, self.keyboard());
+                } else if let Some(What::Install(InstallStage::Ready)) = self.panel() {
+                    self.act(Act::StartInstall, self.keyboard());
+                } else if let Some(What::Install(InstallStage::Welcome)) = self.panel() {
+                    self.act(Act::FinishInstall, self.keyboard());
                 }
                 return;
             }

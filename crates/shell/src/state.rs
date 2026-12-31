@@ -59,6 +59,14 @@ pub enum What {
     Note,
     Settings(Page),
     Welcome(u8),
+    Install(InstallStage),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallStage {
+    Ready,
+    Spinning,
+    Welcome,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,6 +397,10 @@ pub enum Act {
     Autostart(bool),
     /// Copy this program to the user's programs and go on from there.
     Install,
+    /// Interactive animated install flow from the floating install pill.
+    StartInstall,
+    SkipInstall,
+    FinishInstall,
     /// Write the settings into a file of the user's choice, or take them from one.
     ChooseTool(Tool),
     KeepSettings,

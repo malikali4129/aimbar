@@ -8,7 +8,7 @@ use crate::views;
 use crate::win;
 use smooth_compose::painter::Shared;
 use smooth_compose::parts::{Frame, Lens};
-use smooth_compose::play::{Away, Carrier, Held, Touch};
+use smooth_compose::play::{self, Away, Carrier, Held, Spinner, Spotlight, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Shape, Thumbs};
 use smooth_core::color::Color;
 use smooth_core::config::{Backing, Corner, Edge, Island, StartAt, SwitcherAt, TrayDrop};
@@ -102,6 +102,14 @@ pub fn place_of(st: &State, sh: &Shared, ctx: Ctx, p: &Panel, apps: Option<Rect>
             let middle = Seat { at: edge.turn(screen).0 / 2.0, ..Default::default() };
             layout::above(st, ctx, edge.place(screen, middle), s, 10.0)
         }
+        What::Install(InstallStage::Welcome) => match st.cfg.bar.edge {
+            Edge::Bottom | Edge::Top => {
+                let screen = (ctx.w, ctx.h);
+                let middle = Seat { at: st.cfg.bar.edge.turn(screen).0 / 2.0, ..Default::default() };
+                layout::above(st, ctx, st.cfg.bar.edge.place(screen, middle), s, 44.0)
+            }
+            Edge::Left | Edge::Right => layout::middle(ctx, s),
+        },
         w if in_the_middle(w) => layout::middle(ctx, s),
         w if centred(st, w) => views::start::middle(st, ctx, s),
         What::StartFolder(_) => p.from.center(s.0, s.1),
@@ -124,7 +132,7 @@ fn genie_panel(w: &What) -> bool {
 }
 
 pub fn in_the_middle(w: &What) -> bool {
-    matches!(w, What::Settings(_) | What::Welcome(_) | What::Switcher)
+    matches!(w, What::Settings(_) | What::Welcome(_) | What::Install(_) | What::Switcher)
 }
 
 /// Room around the bar for its shadow, for magnified apps and for the light where the pointer calls it.
@@ -243,6 +251,7 @@ pub struct Overlay {
     /// The thin line where a hidden bar is, and its colour.
     line: Option<(Frame, Color)>,
     /// The islands, and what opens above them.
+    desk: ContainerVisual,
     bars: ContainerVisual,
     panels: ContainerVisual,
     touch: Touch,
@@ -275,6 +284,12 @@ pub struct Overlay {
     shot_flight: Option<ContainerVisual>,
     /// What is being dragged out of the stash.
     held: Option<Held>,
+    /// GPU spinner centered over the morphing install orb.
+    spinner: Option<Spinner>,
+    /// Full-screen dim scrim keeping the bar brightened while Welcome is open.
+    spotlight: Option<Spotlight>,
+    /// Desk visuals fading out (such as the spotlight scrim).
+    fading_desk: Vec<(ContainerVisual, Instant)>,
     region: Vec<(i32, i32, i32, i32, i32)>,
     pub side: Side,
     /// The pill is out without the others, so it takes the middle of the screen.
@@ -341,6 +356,7 @@ impl Overlay {
             band: None,
             line: None,
             filled: false,
+            desk,
             bars,
             panels,
             touch,
@@ -368,6 +384,9 @@ impl Overlay {
             fading_drags: vec![],
             shot_flight: None,
             held: None,
+            spinner: None,
+            spotlight: None,
+            fading_desk: vec![],
             region: vec![],
             side: if covered { Side::Gone } else { Side::Here },
             alone: false,
@@ -525,10 +544,10 @@ impl Overlay {
         desktop_corner_rect(self.ctx.w, self.ctx.h, layout::strip(st))
     }
     pub fn on_desktop_corner(&self, st: &State, x: f32, y: f32) -> bool {
-        !self.kept_off && self.desktop_corner(st).contains(x, y)
+        st.cfg.bar.desktop_corner && !self.kept_off && self.desktop_corner(st).contains(x, y)
     }
     pub fn hover_desktop_corner(&mut self, st: &State, motion: Motion, on: bool) -> bool {
-        let on = on && !self.kept_off;
+        let on = on && st.cfg.bar.desktop_corner && !self.kept_off;
         if std::mem::replace(&mut self.corner_hovered, on) == on {
             return false;
         }
@@ -811,9 +830,17 @@ impl Overlay {
                         self.pop_origin = Some(origin(&p, r));
                     }
                     let jump = matches!(p.what, What::Menu(_)) && s.what != p.what;
+                    let install_morph = matches!((&s.what, &p.what), (What::Install(_), What::Install(_)));
                     // From one app to the next the pointer is waiting for the pictures.
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
-                    note(s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) }));
+                    let spring = if install_morph {
+                        (!motion.reduced).then_some(smooth_motion::Spring::new(15.0, 0.88))
+                    } else if jump {
+                        None
+                    } else {
+                        motion.follow().filter(|_| quick).or(motion.panel())
+                    };
+                    note(s.update(&cx, &p.what, r, dirty, spring));
                 }
                 (None, Some(p)) => {
                     let r = rect_of(&p);
@@ -901,6 +928,33 @@ impl Overlay {
         note(self.haul(st, motion, shown.cargo.as_ref(), dirty));
         if self.cargo.is_none() {
             self.pictures(motion);
+        }
+        if !st.cfg.bar.desktop_corner && self.corner_hovered {
+            self.hover_desktop_corner(st, motion, false);
+        }
+        let spinning = self.sheet.as_ref().filter(|s| matches!(s.what, What::Install(InstallStage::Spinning))).map(|s| s.rect);
+        match (spinning, &self.spinner) {
+            (Some(r), Some(sp)) => {
+                let _ = sp.center_at(r.cx() * self.scale, r.cy() * self.scale);
+            }
+            (Some(r), None) => {
+                if let Ok(sp) = Spinner::new(&self.gfx, 52.0, self.scale, st.pal.accent, st.pal.track) {
+                    let _ = sp.center_at(r.cx() * self.scale, r.cy() * self.scale);
+                    let _ = self.panels.Children().and_then(|c| c.InsertAtTop(&sp.visual));
+                    self.spinner = Some(sp);
+                }
+            }
+            (None, Some(_)) => {
+                if let Some(sp) = self.spinner.take() {
+                    if motion.reduced {
+                        let _ = self.panels.Children().and_then(|c| c.Remove(&sp.visual));
+                    } else {
+                        let _ = sp.fade_out(Duration::from_millis(220));
+                        self.fading_drags.push((sp.visual, Instant::now() + Duration::from_millis(260)));
+                    }
+                }
+            }
+            (None, None) => {}
         }
         self.mask(st);
         failed
@@ -1086,7 +1140,7 @@ impl Overlay {
             let r = self.band_place(st, 0.0);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
         }
-        if !self.kept_off {
+        if st.cfg.bar.desktop_corner && !self.kept_off {
             let r = px(self.desktop_corner(st), k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
         }
@@ -1125,7 +1179,7 @@ impl Overlay {
         if from < margin {
             from = 0.0;
         }
-        if to > whole - margin && (self.edge != Edge::Bottom || i == Island::ShowDesktop) {
+        if to > whole - margin && (!st.cfg.bar.desktop_corner || self.edge != Edge::Bottom || i == Island::ShowDesktop) {
             to = whole;
         }
         self.edge.place(screen, Seat { at: from, len: to - from, off: 0.0, deep })
@@ -1450,6 +1504,9 @@ impl Overlay {
         }
         let (b, at) = (&f.picture, f.at);
         let time = motion.flight();
+        if time.is_zero() {
+            return None;
+        }
         let k = self.scale;
         let pill = self.surface(Slot::Bar(Island::Pill)).filter(|s| !time.is_zero() && self.side.shows(Island::Pill) && matches!(s.what, What::Island(_)))?.rect;
         let place = views::bar::shot_place(st)?;
@@ -1463,6 +1520,99 @@ impl Overlay {
         self.panels.Children().and_then(|c| c.InsertAtTop(&v)).ok()?;
         self.shot_flight = Some(v);
         Some(time)
+    }
+    /// Liquid-build the bar islands sequentially from the center orb, returning when the last pill finishes blooming.
+    pub fn liquid_build_bar(&mut self, st: &State, motion: Motion) -> Duration {
+        let mut ctx = self.ctx;
+        let mut places = layout::islands(st, &self.gfx.shared, &mut ctx, None);
+        if self.edge.upright() {
+            places.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+        } else {
+            places.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        }
+        self.wake();
+        self.span(if self.edge.upright() { self.m.w } else { self.m.h });
+        self.side = Side::Here;
+        if motion.reduced || places.is_empty() {
+            for (_, c) in &self.carriers {
+                let _ = c.bloom_in(Away { x: 0.0, y: 0.0, scale: 1.0 }, None, Duration::ZERO, Duration::ZERO);
+            }
+            self.mask(st);
+            return Duration::ZERO;
+        }
+        let from = (self.m.w as f32 / 2.0, self.m.h as f32 / 2.0);
+        let arrive_of = |idx: usize| Duration::from_millis(400 + (idx as u64) * 230);
+        let targets: Vec<(Rect, Duration)> = places.iter().enumerate().map(|(i, (_, r))| (px(*r, self.scale), arrive_of(i))).collect();
+        if let Ok((v, total)) = play::liquid_build(&self.gfx, from, &targets, self.scale, st.pal.accent) {
+            if self.panels.Children().and_then(|c| c.InsertAtTop(&v)).is_ok() {
+                self.fading_drags.push((v, Instant::now() + total + Duration::from_millis(220)));
+            }
+        }
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let spring = Some(smooth_motion::Spring::new(16.5, 0.78));
+        for (idx, &(island, r)) in places.iter().enumerate() {
+            let r_px = px(r, self.scale);
+            let pull_x = ((from.0 - r_px.cx()) * 0.12).clamp(-64.0 * self.scale, 64.0 * self.scale);
+            let pull_y = ((from.1 - r_px.cy()) * 0.08).clamp(-34.0 * self.scale, 34.0 * self.scale);
+            let arrive = arrive_of(idx);
+            if let Some((_, c)) = self.carriers.iter().find(|x| x.0 == island) {
+                let _ = c.bloom_in(Away { x: pull_x, y: pull_y, scale: 0.22 }, spring, arrive.saturating_sub(Duration::from_millis(45)), Duration::from_millis(240));
+            }
+            if island == Island::Apps {
+                if let Some((_, s)) = self.bar.iter().find(|x| x.0 == island) {
+                    let _ = s.page.emerge(&cx, 0.0, arrive);
+                }
+            }
+        }
+        let last_arrive = arrive_of(places.len().saturating_sub(1));
+        if let Some(band) = &self.band {
+            let _ = smooth_compose::glass::fade(&band.root, Some(0.0), 1.0, Duration::from_millis(300), last_arrive);
+        }
+        self.mask(st);
+        last_arrive + Duration::from_millis(380)
+    }
+    /// Show or hide the full-screen spotlight scrim that keeps the bar area brightened.
+    pub fn set_spotlight(&mut self, st: &State, motion: Motion, on: bool) {
+        if let Some(sp) = self.spotlight.take() {
+            if motion.reduced {
+                let _ = self.desk.Children().and_then(|c| c.Remove(&sp.visual));
+            } else {
+                let _ = sp.fade_out(Duration::from_millis(340));
+                self.fading_desk.push((sp.visual, Instant::now() + Duration::from_millis(380)));
+            }
+        }
+        if !on {
+            return;
+        }
+        let bar_bounds = self
+            .bar
+            .iter()
+            .map(|(_, s)| px(s.rect, self.scale))
+            .reduce(|a, b| {
+                let x = a.x.min(b.x);
+                let y = a.y.min(b.y);
+                let r = a.right().max(b.right());
+                let bt = a.bottom().max(b.bottom());
+                rect(x, y, r - x, bt - y)
+            })
+            .unwrap_or_else(|| {
+                let (w, h) = self.whole_screen();
+                let s = self.scale;
+                match self.edge {
+                    Edge::Bottom => rect(w * 0.25, h - 68.0 * s, w * 0.5, 52.0 * s),
+                    Edge::Top => rect(w * 0.25, 16.0 * s, w * 0.5, 52.0 * s),
+                    Edge::Left => rect(16.0 * s, h * 0.25, 52.0 * s, h * 0.5),
+                    Edge::Right => rect(w - 68.0 * s, h * 0.25, 52.0 * s, h * 0.5),
+                }
+            });
+        self.wake();
+        self.span(if self.edge.upright() { self.m.w } else { self.m.h });
+        let dur = if motion.reduced { Duration::ZERO } else { Duration::from_millis(480) };
+        if let Ok(sp) = Spotlight::new(&self.gfx, self.whole_screen(), bar_bounds, self.scale, st.pal.accent, dur) {
+            if self.desk.Children().and_then(|c| c.InsertBelow(&sp.visual, &self.touch.visual)).is_ok() {
+                self.spotlight = Some(sp);
+            }
+        }
     }
     /// Something has landed in an island: it gives way for a moment.
     pub fn land(&self, i: Island, motion: Motion) {
@@ -1491,6 +1641,9 @@ impl Overlay {
             || !self.fading_drags.is_empty()
             || self.shot_flight.is_some()
             || self.held.is_some()
+            || self.spinner.is_some()
+            || self.spotlight.is_some()
+            || !self.fading_desk.is_empty()
             || self.target.iter().flatten().any(|f| f.at().is_some())
             || (self.corner_hovered && self.edge != Edge::Bottom);
         let furthest = self.bar.iter().map(|b| self.seat(b.1.rect).far()).fold(self.depth, f32::max);
@@ -1557,6 +1710,14 @@ impl Overlay {
             now < *t
         });
         soon(self.fading_drags.iter().map(|f| f.1).min());
+        let desk = &self.desk;
+        self.fading_desk.retain(|(v, t)| {
+            if now >= *t {
+                let _ = desk.Children().and_then(|c| c.Remove(v));
+            }
+            now < *t
+        });
+        soon(self.fading_desk.iter().map(|f| f.1).min());
         if self.hide_at.is_some_and(|t| now >= t) {
             self.hide_at = None;
             self.out = true;

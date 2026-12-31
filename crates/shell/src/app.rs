@@ -115,6 +115,10 @@ pub enum Tick {
     Rescan,
     /// Switch night light, once the clicks have stopped.
     Night,
+    /// Interactive install flow stages.
+    InstallReady,
+    InstallWelcome,
+    InstallHandoff,
     /// Read the batteries of the devices with a ring.
     Devices,
     Weather,
@@ -256,6 +260,8 @@ pub struct Run {
     pub hands_off: bool,
     /// Only on these screens: the first is bit 0. None of them means whatever the settings say.
     pub screens: u32,
+    /// Show the interactive particle install preview without reinstalling or quitting.
+    pub intro: bool,
 }
 
 pub struct App {
@@ -406,6 +412,10 @@ pub struct App {
     memory: Memory,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
+    /// True while the interactive install pill/animation owns the screen.
+    intro: bool,
+    install_at: Option<Instant>,
+    install_result: Option<std::result::Result<(), String>>,
     quit: bool,
 }
 
@@ -565,6 +575,9 @@ impl App {
             devices: Devices { watched: false, fresh: false, next: Instant::now() },
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
+            intro: false,
+            install_at: None,
+            install_result: None,
             quit: false,
         };
         a.tidy();
@@ -575,6 +588,7 @@ impl App {
         crate::clips::sweep(&a.st.stash);
         a.look();
         a.windows();
+        a.intro = run.intro || (!a.st.installed && !run.trial && !run.hands_off);
         a.build()?;
         // take_over reserves space after asking Explorer to hide its bar. Reserving it
         // in build would queue a strip helper per screen ahead of that request.
@@ -603,7 +617,9 @@ impl App {
         a.look_at_keyboard();
         a.look_for_drives();
         a.arrived();
-        if !a.st.cfg.general.welcomed && !run.hands_off {
+        if a.intro {
+            a.open(What::Install(InstallStage::Ready), None, None);
+        } else if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
         }
         Ok(a)
@@ -1028,6 +1044,19 @@ impl App {
             Tick::Unhover => {
                 if self.soft {
                     self.close(false);
+                }
+            }
+            Tick::InstallReady => self.finish_install_animation(),
+            Tick::InstallWelcome => {
+                for s in &mut self.screens {
+                    s.set_spotlight(&self.st, self.motion, true);
+                }
+                self.open(What::Install(InstallStage::Welcome), Some(self.st.monitor), None);
+            }
+            Tick::InstallHandoff => {
+                if !self.run.intro && !self.st.installed {
+                    let _ = crate::install::launch_installed();
+                    self.quit();
                 }
             }
             Tick::Reveal => {
@@ -1908,6 +1937,10 @@ impl App {
                 self.st.update.stage = Stage::Failed(e);
                 self.dirty |= topic::UPDATE;
             }
+            Msg::InstallDone(res) => {
+                self.install_result = Some(res);
+                self.finish_install_animation();
+            }
             Msg::Agents(by, now, files) => {
                 if st.cfg.alerts.of(by) != Agents::Off {
                     self.agents[by as usize].files = files;
@@ -2065,7 +2098,11 @@ impl App {
         let full = wins::fullscreen(wins::foreground());
         for m in self.monitors() {
             let game = self.game && taken(full.as_slice(), m.id);
-            self.screens.push(Overlay::new(&self.gfx, &self.st, &m, full == Some(m.id), game)?);
+            let mut o = Overlay::new(&self.gfx, &self.st, &m, full == Some(m.id), game)?;
+            if self.intro {
+                o.side = Side::Panel;
+            }
+            self.screens.push(o);
         }
         for s in &self.screens {
             crate::drop::accept(s.input);
@@ -2508,7 +2545,9 @@ impl App {
         if changed {
             self.game = game;
             if game {
-                self.close(false);
+                if !matches!(self.panel(), Some(What::Install(_))) {
+                    self.close(false);
+                }
                 self.take_keys();
             } else {
                 self.take_over();
@@ -2549,7 +2588,7 @@ impl App {
                 self.dirty |= topic::CLOCK;
             }
             let s = &self.screens[n];
-            let away = full || self.st.hide_on(id) == Hide::Always || self.reached.contains(&id);
+            let away = self.intro || full || self.st.hide_on(id) == Hide::Always || self.reached.contains(&id);
             // It does not leave from under the pointer, except for something that is full screen.
             if away && !full && s.side == Side::Here && self.revealed.is_none() && self.near(s) {
                 self.revealed = Some(id);
@@ -2674,6 +2713,11 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        if !matches!(what, What::Install(InstallStage::Welcome)) {
+            for s in &mut self.screens {
+                s.set_spotlight(&self.st, self.motion, false);
+            }
+        }
         if matches!(self.grab, crate::input::Grab::Start { .. }) {
             win::capture(None);
             self.let_go();
@@ -2890,7 +2934,7 @@ impl App {
     /// While the switcher is open a click anywhere is about it, on every screen. It has no focus to lose that would tell of
     /// a click beside it.
     fn cover(&mut self) {
-        let on = self.panel() == Some(&What::Switcher);
+        let on = matches!(self.panel(), Some(What::Switcher | What::Install(_)));
         for s in &mut self.screens {
             s.cover(&self.st, on);
         }
@@ -3486,6 +3530,77 @@ impl App {
     // Settings and files.
 
     /// Change the settings and do whatever follows from the change.
+    pub fn begin_install_animation(&mut self) {
+        if self.panel() == Some(&What::Install(InstallStage::Spinning)) {
+            return;
+        }
+        self.intro = true;
+        self.install_at = Some(Instant::now());
+        self.install_result = None;
+        self.open(What::Install(InstallStage::Spinning), Some(self.st.monitor), None);
+        self.after(Tick::InstallReady, 950);
+        let link = self.link.clone();
+        if self.run.intro {
+            link.send(Msg::InstallDone(Ok(())));
+        } else {
+            util::thread("install", move || {
+                link.send(Msg::InstallDone(crate::install::install_files(true).map_err(|e| e.message())));
+            });
+        }
+    }
+    pub fn skip_install_animation(&mut self) {
+        self.intro = false;
+        self.install_at = None;
+        self.install_result = None;
+        for s in &mut self.screens {
+            s.set_spotlight(&self.st, self.motion, false);
+        }
+        self.close(false);
+        self.aside();
+    }
+    pub fn finish_install_welcome(&mut self) {
+        for s in &mut self.screens {
+            s.set_spotlight(&self.st, self.motion, false);
+        }
+        self.intro = false;
+        self.close(false);
+        if !self.st.cfg.general.welcomed {
+            self.st.cfg.general.welcomed = true;
+            self.unsaved.config = true;
+            self.save();
+        }
+        if !self.run.intro && !self.st.installed {
+            self.after(Tick::InstallHandoff, 380);
+        }
+    }
+    fn finish_install_animation(&mut self) {
+        let Some(since) = self.install_at else { return };
+        if since.elapsed() < Duration::from_millis(950) {
+            return;
+        }
+        let Some(res) = self.install_result.take() else { return };
+        self.install_at = None;
+        match res {
+            Err(e) => {
+                self.open(What::Install(InstallStage::Ready), Some(self.st.monitor), None);
+                self.say(tr("That did not work"), &e);
+            }
+            Ok(()) => {
+                let mon = self.st.monitor;
+                self.intro = false;
+                self.close(false);
+                let mut build_dur = Duration::ZERO;
+                for s in &mut self.screens {
+                    if s.m.id == mon {
+                        build_dur = s.liquid_build_bar(&self.st, self.motion);
+                    } else {
+                        s.step_aside(&self.st, self.motion, Side::Here, None);
+                    }
+                }
+                self.after(Tick::InstallWelcome, build_dur.as_millis() as u64);
+            }
+        }
+    }
     pub fn set(&mut self, f: impl FnOnce(&mut Config)) {
         let was = self.st.cfg.clone();
         f(&mut self.st.cfg);

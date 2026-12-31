@@ -40,6 +40,14 @@ impl Carrier {
         self.gone.set(Some(Instant::now()));
         fade(&self.visual, None, 0.0, Duration::ZERO, Duration::ZERO)
     }
+    /// Liquid-bloom in from `from` after `after`, staying hidden until the animation begins.
+    pub fn bloom_in(&self, from: Away, on: Option<Spring>, after: Duration, time: Duration) -> Result<()> {
+        self.gone.set(None);
+        go(&self.visual, h!("Offset.X"), Some(from.x), 0.0, on, after)?;
+        go(&self.visual, h!("Offset.Y"), Some(from.y), 0.0, on, after)?;
+        scale(&self.visual, Some(from.scale), 1.0, on, after)?;
+        fade(&self.visual, Some(0.0), 1.0, time, after)
+    }
     /// Come from there to where it belongs. If it has not quite left yet, it just turns around.
     pub fn enter(&self, from: Away, on: Option<Spring>, after: Duration, time: Duration) -> Result<()> {
         let hidden = self.gone.take().is_some_and(|t| Instant::now() >= t);
@@ -263,5 +271,238 @@ impl Touch {
             crate::glass::zoom(&self.visual, if time.is_zero() { None } else { Some(0.45) }, 1.0, time)?;
         }
         fade(&self.visual, None, if on { 1.0 } else { 0.0 }, time, Duration::ZERO)
+    }
+}
+
+/// Continuously rotating arc spinner running entirely on the GPU compositor.
+pub struct Spinner {
+    pub visual: ContainerVisual,
+}
+impl Spinner {
+    pub fn new(gfx: &Rc<Gfx>, size: f32, scale: f32, accent: Color, track: Color) -> Result<Spinner> {
+        let c = &gfx.compositor;
+        let visual = c.CreateContainerVisual()?;
+        let px_size = (size * scale).round();
+        visual.SetSize(Vector2 { X: px_size, Y: px_size })?;
+        visual.SetCenterPoint(Vector3 { X: px_size / 2.0, Y: px_size / 2.0, Z: 0.0 })?;
+        visual.SetOpacity(0.0)?;
+        let halo = c.CreateSpriteVisual()?;
+        let halo_size = px_size * 1.4;
+        halo.SetSize(Vector2 { X: halo_size, Y: halo_size })?;
+        halo.SetOffset(Vector3 { X: (px_size - halo_size) / 2.0, Y: (px_size - halo_size) / 2.0, Z: 0.0 })?;
+        halo.SetBrush(&light(c, accent.alpha(0.32))?)?;
+        visual.Children()?.InsertAtTop(&halo)?;
+        let layer = gfx.layer()?;
+        let (r, w) = (size * 0.34, 3.2);
+        layer.paint(size, size, scale, |p| {
+            let (cx, cy) = (size / 2.0, size / 2.0);
+            p.arc(cx, cy, r, w, 0.0, 1.0, track);
+            p.arc(cx, cy, r, w, 0.0, 0.72, accent);
+            p.arc(cx, cy, r, w * 0.9, 0.56, 0.72, Color::WHITE.alpha(0.75));
+        })?;
+        visual.Children()?.InsertAtTop(&layer.visual)?;
+        let spin = c.CreateScalarKeyFrameAnimation()?;
+        let linear = c.CreateLinearEasingFunction()?;
+        spin.InsertKeyFrameWithEasingFunction(0.0, 0.0, &linear)?;
+        spin.InsertKeyFrameWithEasingFunction(1.0, 360.0, &linear)?;
+        spin.SetDuration(span(Duration::from_millis(760)))?;
+        spin.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+        visual.StartAnimation(h!("RotationAngleInDegrees"), &spin)?;
+        fade(&visual, Some(0.0), 1.0, Duration::from_millis(240), Duration::ZERO)?;
+        crate::glass::zoom(&visual, Some(0.55), 1.0, Duration::from_millis(280))?;
+        Ok(Spinner { visual })
+    }
+    pub fn center_at(&self, cx: f32, cy: f32) -> Result<()> {
+        let s = self.visual.Size()?;
+        self.visual.SetOffset(Vector3 { X: cx - s.X / 2.0, Y: cy - s.Y / 2.0, Z: 0.0 })
+    }
+    pub fn fade_out(&self, time: Duration) -> Result<()> {
+        crate::glass::zoom(&self.visual, None, 0.35, time)?;
+        fade(&self.visual, None, 0.0, time, Duration::ZERO)
+    }
+}
+
+/// Liquid orb melt that streams comet-like droplets to each island sequentially and ripples on arrival.
+/// Returns `(visual, total_duration)`.
+pub fn liquid_build(gfx: &Gfx, from: (f32, f32), islands: &[(Rect, Duration)], scale: f32, accent: Color) -> Result<(ContainerVisual, Duration)> {
+    let c = &gfx.compositor;
+    let root = c.CreateContainerVisual()?;
+    if islands.is_empty() {
+        return Ok((root, Duration::ZERO));
+    }
+    // Orb melt core at `from` so there is zero gap when the spinning orb dissolves.
+    let core_size = 78.0 * scale;
+    let core_half = core_size / 2.0;
+    let core = c.CreateSpriteVisual()?;
+    core.SetSize(Vector2 { X: core_size, Y: core_size })?;
+    core.SetOffset(Vector3 { X: from.0 - core_half, Y: from.1 - core_half, Z: 0.0 })?;
+    core.SetCenterPoint(Vector3 { X: core_half, Y: core_half, Z: 0.0 })?;
+    core.SetBrush(&light(c, accent.mix(Color::WHITE, 0.35).alpha(0.88))?)?;
+    core.SetOpacity(0.88)?;
+    let core_dur = Duration::from_millis(340);
+    let core_scale = c.CreateScalarKeyFrameAnimation()?;
+    for (t, v) in [(0.0, 1.0), (0.22, 1.18), (1.0, 0.15)] {
+        core_scale.InsertKeyFrame(t, v)?;
+    }
+    core_scale.SetDuration(span(core_dur))?;
+    core.StartAnimation(h!("Scale.X"), &core_scale)?;
+    core.StartAnimation(h!("Scale.Y"), &core_scale)?;
+    let core_fade = c.CreateScalarKeyFrameAnimation()?;
+    for (t, v) in [(0.0, 0.88), (0.28, 0.95), (1.0, 0.0)] {
+        core_fade.InsertKeyFrame(t, v)?;
+    }
+    core_fade.SetDuration(span(core_dur))?;
+    core.StartAnimation(h!("Opacity"), &core_fade)?;
+    root.Children()?.InsertAtTop(&core)?;
+
+    let ease_x = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.28, Y: 0.0 }, Vector2 { X: 0.22, Y: 1.0 })?;
+    let ease_y = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.44, Y: 0.0 }, Vector2 { X: 0.18, Y: 1.0 })?;
+    let glow_a = light(c, accent.alpha(0.95))?;
+    let glow_b = light(c, accent.mix(Color::WHITE, 0.55).alpha(0.95))?;
+    let glow_c = light(c, Color::WHITE.alpha(0.90))?;
+    let flight = Duration::from_millis(420);
+    let ripple_dur = Duration::from_millis(440);
+    let n = islands.len().max(1) as f32;
+
+    for (idx, &(r, arrive)) in islands.iter().enumerate() {
+        let base_delay = arrive.saturating_sub(flight);
+        let side = (idx as f32 - (n - 1.0) * 0.5) / n.max(1.0);
+        let arch_x = side * 46.0 * scale;
+        // 8 tightly chained droplets forming a continuous liquid ribbon.
+        for trail in 0..8usize {
+            let size = (26.0 - trail as f32 * 2.2).max(9.0) * scale;
+            let half = size / 2.0;
+            let spread = (trail as f32 / 7.0 - 0.5) * r.w * 0.42;
+            let (tx, ty) = (r.cx() + spread, r.cy());
+            let (mid_x, mid_y) = (from.0 + (tx - from.0) * 0.40 + arch_x, from.1 + (ty - from.1) * 0.46 - 20.0 * scale);
+            let delay = base_delay + Duration::from_millis(trail as u64 * 22);
+            let v = c.CreateSpriteVisual()?;
+            v.SetSize(Vector2 { X: size, Y: size })?;
+            v.SetCenterPoint(Vector3 { X: half, Y: half, Z: 0.0 })?;
+            v.SetBrush(match trail % 3 {
+                0 => &glow_b,
+                1 => &glow_a,
+                _ => &glow_c,
+            })?;
+            v.SetOpacity(0.0)?;
+            let travel = |name: &HSTRING, s: f32, m: f32, e: f32, ef: &CubicBezierEasingFunction| -> Result<()> {
+                let a = c.CreateScalarKeyFrameAnimation()?;
+                a.InsertKeyFrame(0.0, s)?;
+                a.InsertKeyFrameWithEasingFunction(0.45, m, ef)?;
+                a.InsertKeyFrameWithEasingFunction(1.0, e, ef)?;
+                a.SetDuration(span(flight))?;
+                if !delay.is_zero() {
+                    a.SetDelayTime(span(delay))?;
+                    a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+                }
+                v.StartAnimation(name, &a)
+            };
+            travel(h!("Offset.X"), from.0 - half, mid_x - half, tx - half, &ease_x)?;
+            travel(h!("Offset.Y"), from.1 - half, mid_y - half, ty - half, &ease_y)?;
+            let pop = c.CreateScalarKeyFrameAnimation()?;
+            for (t, k) in [(0.0, 0.35), (0.28, 1.25), (0.72, 0.90), (1.0, 0.20)] {
+                pop.InsertKeyFrame(t, k)?;
+            }
+            pop.SetDuration(span(flight))?;
+            if !delay.is_zero() {
+                pop.SetDelayTime(span(delay))?;
+                pop.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+            }
+            v.StartAnimation(h!("Scale.X"), &pop)?;
+            v.StartAnimation(h!("Scale.Y"), &pop)?;
+            let fade_a = c.CreateScalarKeyFrameAnimation()?;
+            for (t, k) in [(0.0, 0.0), (0.14, 1.0), (0.78, 0.95), (1.0, 0.0)] {
+                fade_a.InsertKeyFrame(t, k)?;
+            }
+            fade_a.SetDuration(span(flight))?;
+            if !delay.is_zero() {
+                fade_a.SetDelayTime(span(delay))?;
+                fade_a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+            }
+            v.StartAnimation(h!("Opacity"), &fade_a)?;
+            root.Children()?.InsertAtTop(&v)?;
+        }
+
+        // Arrival liquid ripple/flash centered on the island.
+        let (rw, rh) = (r.w + 52.0 * scale, r.h + 46.0 * scale);
+        let ripple = c.CreateSpriteVisual()?;
+        ripple.SetSize(Vector2 { X: rw, Y: rh })?;
+        ripple.SetOffset(Vector3 { X: r.cx() - rw / 2.0, Y: r.cy() - rh / 2.0, Z: 0.0 })?;
+        ripple.SetCenterPoint(Vector3 { X: rw / 2.0, Y: rh / 2.0, Z: 0.0 })?;
+        ripple.SetBrush(&light(c, accent.mix(Color::WHITE, 0.35).alpha(0.75))?)?;
+        ripple.SetOpacity(0.0)?;
+        let r_delay = arrive.saturating_sub(Duration::from_millis(30));
+        let r_scale = |keys: &[(f32, f32)], name: &HSTRING| -> Result<()> {
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            for (t, k) in keys {
+                a.InsertKeyFrame(*t, *k)?;
+            }
+            a.SetDuration(span(ripple_dur))?;
+            if !r_delay.is_zero() {
+                a.SetDelayTime(span(r_delay))?;
+                a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+            }
+            ripple.StartAnimation(name, &a)
+        };
+        r_scale(&[(0.0, 0.22), (0.45, 1.14), (1.0, 1.0)], h!("Scale.X"))?;
+        r_scale(&[(0.0, 0.38), (0.45, 1.10), (1.0, 1.0)], h!("Scale.Y"))?;
+        r_scale(&[(0.0, 0.0), (0.20, 0.92), (1.0, 0.0)], h!("Opacity"))?;
+        root.Children()?.InsertAtTop(&ripple)?;
+    }
+    let total = islands.iter().map(|(_, a)| *a).max().unwrap_or_default() + Duration::from_millis(420);
+    Ok((root, total))
+}
+
+/// Full-screen dim scrim that keeps the region around the bar brightened with a soft luminous aura.
+pub struct Spotlight {
+    pub visual: ContainerVisual,
+}
+impl Spotlight {
+    pub fn new(gfx: &Gfx, screen: (f32, f32), bar_bounds: Rect, scale: f32, accent: Color, time: Duration) -> Result<Spotlight> {
+        let c = &gfx.compositor;
+        let visual = c.CreateContainerVisual()?;
+        visual.SetSize(Vector2 { X: screen.0, Y: screen.1 })?;
+        let center = Vector2 { X: bar_bounds.cx(), Y: bar_bounds.cy() };
+
+        // Scrim with transparent cutout over the bar.
+        let scrim = c.CreateSpriteVisual()?;
+        scrim.SetSize(Vector2 { X: screen.0, Y: screen.1 })?;
+        let sb = c.CreateRadialGradientBrush()?;
+        sb.SetMappingMode(CompositionMappingMode::Absolute)?;
+        sb.SetExtendMode(CompositionGradientExtendMode::Clamp)?;
+        sb.SetEllipseCenter(center)?;
+        sb.SetEllipseRadius(Vector2 { X: (bar_bounds.w * 0.5 + 115.0 * scale).max(160.0 * scale), Y: (bar_bounds.h * 0.5 + 78.0 * scale).max(96.0 * scale) })?;
+        let dark = smooth_shapes::color::rgb(0x060a12);
+        let clear = Color::BLACK.alpha(0.0);
+        for (at, col) in [(0.0, clear), (0.55, clear), (0.76, dark.alpha(0.28)), (0.92, dark.alpha(0.56)), (1.0, dark.alpha(0.70))] {
+            sb.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col))?)?;
+        }
+        scrim.SetBrush(&sb)?;
+        visual.Children()?.InsertAtTop(&scrim)?;
+
+        // Soft luminous aura hugging the bar.
+        let aura = c.CreateSpriteVisual()?;
+        aura.SetSize(Vector2 { X: screen.0, Y: screen.1 })?;
+        let ab = c.CreateRadialGradientBrush()?;
+        ab.SetMappingMode(CompositionMappingMode::Absolute)?;
+        ab.SetExtendMode(CompositionGradientExtendMode::Clamp)?;
+        ab.SetEllipseCenter(center)?;
+        ab.SetEllipseRadius(Vector2 { X: (bar_bounds.w * 0.5 + 90.0 * scale).max(140.0 * scale), Y: (bar_bounds.h * 0.5 + 54.0 * scale).max(76.0 * scale) })?;
+        for (at, col) in [(0.0, accent.mix(Color::WHITE, 0.42).alpha(0.32)), (0.58, accent.alpha(0.14)), (1.0, accent.alpha(0.0))] {
+            ab.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col))?)?;
+        }
+        aura.SetBrush(&ab)?;
+        visual.Children()?.InsertAtTop(&aura)?;
+
+        if time.is_zero() {
+            visual.SetOpacity(1.0)?;
+        } else {
+            visual.SetOpacity(0.0)?;
+            fade(&visual, Some(0.0), 1.0, time, Duration::ZERO)?;
+        }
+        Ok(Spotlight { visual })
+    }
+    pub fn fade_out(&self, time: Duration) -> Result<()> {
+        fade(&self.visual, None, 0.0, time, Duration::ZERO)
     }
 }

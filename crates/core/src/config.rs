@@ -540,6 +540,10 @@ pub struct Bar {
     /// Speeds as those who sell connections tell them, in bits.
     pub bits: bool,
     pub desktops: Desks,
+    /// Hide the virtual desktops island when only a single desktop exists.
+    pub hide_single_desktop: bool,
+    /// Invisible bottom-right corner strip that reveals the desktop on click with a hover glow.
+    pub desktop_corner: bool,
     pub scrolling: Scrolling,
     pub gpu: GpuShows,
     /// The name of the graphics card to measure. Empty is the busiest one.
@@ -1178,6 +1182,8 @@ impl Default for Bar {
             adapter: String::new(),
             bits: false,
             desktops: Desks::Dots,
+            hide_single_desktop: false,
+            desktop_corner: true,
             scrolling: Scrolling::Volume,
             gpu: GpuShows::Load,
             card: String::new(),
@@ -1523,6 +1529,17 @@ mod tests {
         assert_eq!(Config::parse("[look]\ngenie_ms = 0\n").look.genie_ms, Look::GENIE_MIN);
         assert_eq!(Config::parse("[look]\ngenie_ms = 5000\n").look.genie_ms, Look::GENIE_MAX);
         assert_eq!(Config::parse("[look]\ngenie_ms = 400\n").look.genie_ms, 400);
+    }
+    #[test]
+    fn desktop_corner_and_single_desktop_round_trip() {
+        let mut c = Config::default();
+        assert!(c.bar.desktop_corner);
+        assert!(!c.bar.hide_single_desktop);
+        c.bar.desktop_corner = false;
+        c.bar.hide_single_desktop = true;
+        let back = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert!(!back.bar.desktop_corner);
+        assert!(back.bar.hide_single_desktop);
     }
     #[test]
     fn tiles_from_another_version_do_not_take_the_others_along() {

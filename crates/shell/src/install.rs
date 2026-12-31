@@ -76,7 +76,7 @@ fn stop(file: &Path) -> Done {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Err(wrong(tr("Smooth is still running")))
+    Err(wrong(tr("Smooth is still running").replace("Smooth", APP)))
 }
 
 /// Whether this is the installed copy, and not one that runs from where it was downloaded to.
@@ -86,6 +86,57 @@ pub fn installed() -> bool {
 /// Install from inside the running program. A second process does it, as this one has to leave for the installed copy.
 pub fn begin() -> Done {
     Command::new(exe()).arg("--install").spawn().map(drop).map_err(wrong)
+}
+/// Copy this program to the user's programs, write its shortcut, Installed apps entry, and enable auto-start.
+/// Does not quit this process or launch the installed copy yet. If denied and `elevate_on_deny` is true, asks for UAC.
+pub fn install_files(elevate_on_deny: bool) -> Done {
+    let run = || -> Done {
+        // Shortcuts are written by a COM object.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+        let (from, to) = (exe(), home().join("aimbar.exe"));
+        if from != to {
+            std::fs::create_dir_all(home()).map_err(wrong)?;
+            std::fs::copy(&from, &to).map_err(wrong)?;
+        }
+        let path = to.to_string_lossy();
+        apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"))?;
+        let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
+        for (k, v) in [
+            ("DisplayName", APP),
+            ("DisplayVersion", env!("CARGO_PKG_VERSION")),
+            ("Publisher", env!("CARGO_PKG_AUTHORS")),
+            ("DisplayIcon", &path),
+            ("InstallLocation", &home().to_string_lossy()),
+            ("UninstallString", &format!("\"{path}\" --uninstall")),
+        ] {
+            util::reg_set_text(HKEY_CURRENT_USER, REMOVE, k, v)?;
+        }
+        for (k, v) in [("EstimatedSize", size), ("NoModify", 1), ("NoRepair", 1)] {
+            util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, k, v)?;
+        }
+        util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
+        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
+        Ok(())
+    };
+    match run() {
+        Ok(()) => Ok(()),
+        Err(e) if elevate_on_deny => {
+            let me = exe().to_string_lossy().into_owned();
+            if util::run_elevated_wait(&me, "--install-silent") {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+/// Start the installed copy detached from this process.
+pub fn launch_installed() -> Done {
+    let to = home().join("aimbar.exe");
+    let spawn = |flags: u32| Command::new(&to).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn();
+    let base = CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0;
+    spawn(base | CREATE_BREAKAWAY_FROM_JOB.0).or_else(|_| spawn(base)).map(drop).map_err(wrong)
 }
 /// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
 pub fn install() -> Done {
@@ -118,9 +169,7 @@ pub fn install() -> Done {
         if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
             util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
         }
-        let spawn = |flags: u32| Command::new(&to).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn();
-        let base = CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0;
-        spawn(base | CREATE_BREAKAWAY_FROM_JOB.0).or_else(|_| spawn(base)).map_err(wrong)?;
+        launch_installed()?;
     }
     Ok(())
 }
@@ -139,7 +188,7 @@ pub fn refresh() {
 /// Undo all of it. Settings and lists are deleted only when the user says so.
 pub fn uninstall() -> Done {
     let ask = |text: &str, kind| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP), kind | MB_SETFOREGROUND) };
-    if ask(tr("Remove Smooth from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
+    if ask(&tr("Remove Smooth from this computer?").replace("Smooth", APP), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return Ok(());
     }
     let to = home().join("aimbar.exe");
@@ -163,7 +212,7 @@ pub fn uninstall() -> Done {
     } else if ours {
         smooth_core::store::forget(&util::data_dir());
     }
-    ask(tr("Smooth has been removed."), MB_OK | MB_ICONINFORMATION);
+    ask(&tr("Smooth has been removed.").replace("Smooth", APP), MB_OK | MB_ICONINFORMATION);
     if exe() == to {
         // A running program cannot delete itself, so a command does it a moment later:
         // this one file, and its folder if nothing else is in it.

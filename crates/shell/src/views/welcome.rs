@@ -7,6 +7,51 @@ use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
 pub const SIZE: (f32, f32) = (520.0, 400.0);
+pub const INSTALL_READY: (f32, f32) = (292.0, 68.0);
+pub const INSTALL_SPIN: (f32, f32) = (80.0, 80.0);
+pub const INSTALL_WELCOME: (f32, f32) = (440.0, 224.0);
+
+pub fn draw_install(ui: &mut Ui, stage: InstallStage) {
+    let (a, c) = (ui.p.area(), ui.c);
+    match stage {
+        InstallStage::Ready => {
+            let mut r = a.inset(14.0, 12.0);
+            let logo = r.cut_left(30.0).center(28.0, 28.0);
+            mark(ui, logo);
+            r.cut_left(12.0);
+            let try_btn = r.cut_right(58.0).center(54.0, 36.0);
+            r.cut_right(6.0);
+            ui.button(r.center(r.w, 40.0), None, "Install Aimbar", Kind::Primary, Act::StartInstall);
+            ui.button(try_btn, None, "Try", Kind::Quiet, Act::SkipInstall);
+        }
+        InstallStage::Spinning => {
+            ui.p.circle(a.cx(), a.cy(), 26.0, c.accent.alpha(0.14));
+            ui.p.circle(a.cx(), a.cy(), 15.0, c.accent.alpha(0.22));
+        }
+        InstallStage::Welcome => {
+            let mut r = a.inset(26.0, 22.0);
+            let mut top = r.cut_top(36.0);
+            let logo = top.cut_left(34.0).center(34.0, 34.0);
+            mark(ui, logo);
+            let badge = top.cut_right(144.0).center(144.0, 28.0);
+            ui.p.fill(badge, 14.0, c.accent.alpha(0.16));
+            ui.p.stroke(badge, 14.0, 1.0, c.accent.alpha(0.32));
+            let mut bi = badge.inset(10.0, 0.0);
+            ui.p.icon(g::CHECK, bi.cut_left(16.0), 12.0, c.accent);
+            bi.cut_left(5.0);
+            ui.text("Installed & ready", bi, 12.0, 600, c.accent);
+            r.cut_top(12.0);
+            ui.text("Welcome to Aimbar", r.cut_top(30.0), 22.0, 600, c.text);
+            r.cut_top(4.0);
+            ui.text("Aimbar is installed and set to start with Windows.", r.cut_top(22.0), 13.5, 400, c.text);
+            ui.para("Your floating bar is glowing below — Start, live center pill, quick controls, and tray.", r.cut_top(34.0), 12.5, c.dim);
+            let mut foot = r.cut_bottom(38.0);
+            ui.button(foot.cut_right(132.0), None, "Get started", Kind::Primary, Act::FinishInstall);
+            foot.cut_right(8.0);
+            ui.button(foot.cut_right(104.0), None, "Customize", Kind::Quiet, Act::Open(What::Welcome(1)));
+        }
+    }
+}
 
 pub fn draw(ui: &mut Ui, step: u8) {
     let (st, c) = (ui.st, ui.c);

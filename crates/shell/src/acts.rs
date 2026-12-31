@@ -716,6 +716,9 @@ impl App {
                     self.say(tr("That did not work"), &e.message());
                 }
             }
+            Act::StartInstall => self.begin_install_animation(),
+            Act::SkipInstall => self.skip_install_animation(),
+            Act::FinishInstall => self.finish_install_welcome(),
             Act::ChooseTool(t) => {
                 self.close(false);
                 jobs::choose_tool(&self.link, t);

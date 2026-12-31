@@ -3,6 +3,18 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.4
+
+### New
+
+- Interactive first-run installation flow: a floating install pill smoothly liquid-morphs into a glowing GPU spinner (handling UAC elevation automatically if needed), streams liquid droplets to build each Aimbar island one by one, and dims the screen with a brightened spotlight around Aimbar alongside a Welcome & Installed card (also previewable anytime with `aimbar.exe --intro`).
+- Added a **Show desktop style** picker (`Corner hover`, `Physical button`, `Both`, `Off`) under Settings → Islands → Show desktop.
+- Added a **Hide with single desktop** toggle under Settings → Islands → Virtual desktops.
+
+### Better
+
+- Updated installer and uninstaller dialogs to display **Aimbar** consistently and automatically enable Start with Windows on install.
+
 ## 0.7.3
 
 ### Better

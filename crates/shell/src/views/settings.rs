@@ -392,6 +392,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.gpu",
             "bar.card",
             "bar.desktops",
+            "bar.hide_single_desktop",
+            "bar.desktop_corner",
             "bar.tray_arrow",
             "status.seconds",
             "status.date",
@@ -812,6 +814,31 @@ fn islands(l: &mut List) {
         }
         if i == Island::Desktops && now.is_some() {
             l.pick(tr("On the desktops island"), "", picks!(cfg.bar.desktops, bar.desktops; tr("Dots") => Desks::Dots, tr("Numbers") => Desks::Numbers));
+            l.toggle("Hide with single desktop", "Only show the desktops island when more than one desktop exists", cfg.bar.hide_single_desktop, |c| c.bar.hide_single_desktop ^= true);
+        }
+        if i == Island::ShowDesktop {
+            let corner = cfg.bar.desktop_corner;
+            let button = now.is_some();
+            let set = |want_corner: bool, want_button: bool| -> Change {
+                Rc::new(move |c: &mut Config| {
+                    c.bar.desktop_corner = want_corner;
+                    match (want_button, c.bar.zone(Island::ShowDesktop)) {
+                        (true, None) => c.bar.put(Island::ShowDesktop, Some(Zone::Right)),
+                        (false, Some(_)) => c.bar.put(Island::ShowDesktop, None),
+                        _ => {}
+                    }
+                })
+            };
+            l.pick(
+                "Show desktop style",
+                "Invisible bottom-right hover corner or physical bar button",
+                &[
+                    ("Corner hover", corner && !button, set(true, false)),
+                    ("Physical button", !corner && button, set(false, true)),
+                    ("Both", corner && button, set(true, true)),
+                    (tr("Off"), !corner && !button, set(false, false)),
+                ],
+            );
         }
     }
     // On an upright bar there is only room for the compact form.

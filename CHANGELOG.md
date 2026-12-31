@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.3
+
+### Better
+
+- Renamed the app to **Aimbar** (`aimbar.exe` / `aimbar-arm64.exe`).
+- Enabled manual `workflow_dispatch` triggers for GitHub Actions CI and release workflows.
+
 ## 0.7.2
 
 ### New

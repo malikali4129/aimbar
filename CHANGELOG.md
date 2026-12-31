@@ -22,7 +22,7 @@ those who use Smooth: what they will notice, in plain words.
 
 ### Better
 
-- Built-in update checks now point to `malikali4129/smooth` instead of the upstream repository.
+- Built-in update checks now point to `malikali4129/aimbar` instead of the upstream repository.
 
 ## 0.7.1
 

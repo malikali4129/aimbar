@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::fmt;
 
 /// Where releases come from.
-pub const REPO: &str = "malikali4129/smooth";
+pub const REPO: &str = "malikali4129/aimbar";
 /// The file of a release that is the program, for this processor. Older copies know the first name only.
 const FILE: &str = if cfg!(target_arch = "aarch64") { "aimbar-arm64.exe" } else { "aimbar.exe" };
 /// Nothing this program has a reason to be bigger than.

@@ -3,6 +3,17 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.7
+
+### New
+
+- **Separate Start button and pinned apps pills:** added **Separate Start button pill** and **Separate pinned apps pill** toggles under Settings → Apps and windows → On the bar (and as standalone draggable islands under Settings → Islands), splitting the Start button, pinned apps, and open windows into independent pills.
+
+### Better
+
+- Independent per-pill icon magnification, drag reordering, window preview anchoring, and automatic hiding of empty pinned or open-window pills when separated.
+- Narrow bars now evict lower-priority widgets cleanly instead of overflowing screen margins when separate Start/Pinned pills are enabled.
+
 ## 0.7.6
 
 ### New

@@ -116,9 +116,12 @@ pub enum Tick {
     /// Switch night light, once the clicks have stopped.
     Night,
     /// Interactive install flow stages.
+    InstallGather,
+    InstallPrompt,
     InstallReady,
     InstallWelcome,
-    InstallHandoff,
+    InstallTryDone,
+    InstallBuild,
     /// Read the batteries of the devices with a ring.
     Devices,
     Weather,
@@ -262,6 +265,8 @@ pub struct Run {
     pub screens: u32,
     /// Show the interactive particle install preview without reinstalling or quitting.
     pub intro: bool,
+    /// Seamless continuation in the newly installed copy: plays the liquid particle build and Welcome card directly.
+    pub install_continue: bool,
 }
 
 pub struct App {
@@ -413,7 +418,9 @@ pub struct App {
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
     /// True while the interactive install pill/animation owns the screen.
-    intro: bool,
+    pub(super) intro: bool,
+    install_try: bool,
+    handoff: bool,
     install_at: Option<Instant>,
     install_result: Option<std::result::Result<(), String>>,
     quit: bool,
@@ -464,6 +471,7 @@ impl App {
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
         st.installed = crate::install::installed();
+        st.has_installed = crate::install::has_installed_copy();
         media::quiet(&st.cfg.pill.quiet);
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
@@ -576,6 +584,8 @@ impl App {
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             intro: false,
+            install_try: false,
+            handoff: false,
             install_at: None,
             install_result: None,
             quit: false,
@@ -590,9 +600,11 @@ impl App {
         a.windows();
         a.intro = run.intro || (!a.st.installed && !run.trial && !run.hands_off);
         a.build()?;
-        // take_over reserves space after asking Explorer to hide its bar. Reserving it
-        // in build would queue a strip helper per screen ahead of that request.
-        a.take_over();
+        if !a.intro {
+            // take_over reserves space after asking Explorer to hide its bar. Reserving it
+            // in build would queue a strip helper per screen ahead of that request.
+            a.take_over();
+        }
         // Everything else arrives while the bar is already there.
         a.banners();
         wins::watch(a.link.post(Msg::Windows));
@@ -606,19 +618,48 @@ impl App {
         // To the very end.
         std::mem::forget(os::files::watch(&util::data_dir(), move || link.send(Msg::DataChanged)));
         a.watch_sources();
-        a.refresh_apps();
+        if !a.run.install_continue {
+            a.refresh_apps();
+        }
         os::wallpaper::watch(a.link.post(|()| Msg::DesktopChanged));
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
-            a.at(t, now);
+        if a.run.install_continue {
+            let after_build = now + Duration::from_millis(3000);
+            for t in [Tick::Minute, Tick::Look] {
+                a.at(t, now);
+            }
+            for t in [Tick::Apps, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents] {
+                a.at(t, after_build);
+            }
+        } else {
+            for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+                a.at(t, now);
+            }
         }
         a.look_at_keyboard();
         a.look_for_drives();
-        a.arrived();
+        a.refresh_sessions();
+        if !a.intro {
+            a.arrived();
+        }
         if a.intro {
-            a.open(What::Install(InstallStage::Ready), None, None);
+            if !run.hands_off && !taskbar::minimize_all() {
+                for w in &a.st.wins {
+                    if !w.minimized {
+                        wins::minimize(w.hwnd);
+                    }
+                }
+            }
+            if a.motion.reduced {
+                a.open(What::Install(InstallStage::Ready), Some(a.primary_monitor()), None);
+            } else {
+                a.after(Tick::InstallGather, 220);
+            }
+        } else if a.run.install_continue {
+            a.open(What::Install(InstallStage::Spinning), Some(a.primary_monitor()), None);
+            a.after(Tick::InstallBuild, 850);
         } else if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
         }
@@ -1046,20 +1087,52 @@ impl App {
                     self.close(false);
                 }
             }
+            Tick::InstallGather => {
+                let primary = self.primary_monitor();
+                let mut wait = Duration::ZERO;
+                for s in &mut self.screens {
+                    if s.m.id == primary {
+                        wait = s.gather_install_pill(&self.st, self.motion);
+                    }
+                }
+                self.after(Tick::InstallPrompt, wait.as_millis() as u64);
+            }
+            Tick::InstallPrompt => {
+                let primary = self.primary_monitor();
+                self.open(What::Install(InstallStage::Ready), Some(primary), None);
+            }
             Tick::InstallReady => self.finish_install_animation(),
             Tick::InstallWelcome => {
+                let primary = self.primary_monitor();
                 for s in &mut self.screens {
-                    s.set_spotlight(&self.st, self.motion, true);
+                    if s.m.id == primary {
+                        s.set_spotlight(&self.st, self.motion, true);
+                    }
                 }
-                self.open(What::Install(InstallStage::Welcome), Some(self.st.monitor), None);
+                self.open(What::Install(InstallStage::Welcome), Some(primary), None);
             }
-            Tick::InstallHandoff => {
-                if !self.run.intro && !self.st.installed {
-                    let _ = crate::install::launch_installed();
-                    self.quit();
+            Tick::InstallTryDone => {
+                self.aside();
+                self.arrived();
+            }
+            Tick::InstallBuild => {
+                let mon = self.primary_monitor();
+                self.close(false);
+                let mut build_dur = Duration::ZERO;
+                for s in &mut self.screens {
+                    let _ = s.keep_off(&self.st, false);
+                    if s.m.id == mon {
+                        build_dur = s.liquid_build_bar(&self.st, self.motion);
+                    } else {
+                        s.step_aside(&self.st, self.motion, Side::Here, None);
+                    }
                 }
+                self.after(Tick::InstallWelcome, build_dur.as_millis() as u64);
             }
             Tick::Reveal => {
+                if self.intro || self.waiting(Tick::InstallBuild) {
+                    return;
+                }
                 // A window may have come into the corner by now.
                 self.look_around();
                 if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
@@ -1290,11 +1363,13 @@ impl App {
                 if on {
                     self.after(Tick::Display, 1500);
                     self.after(Tick::Look, 0);
+                    self.refresh_sessions();
                     if self.st.cfg.alerts.any_agents() {
                         self.after(Tick::Agents, 0);
                     }
                 }
             }
+            Ev::Sessions => self.refresh_sessions(),
             Ev::Power => {
                 if self.power() {
                     self.refresh_power();
@@ -1499,7 +1574,7 @@ impl App {
     }
     /// Tell Windows where the icons of the windows are, so that they go there when they are minimised.
     fn aim(&self) {
-        let ours = self.st.cfg.general.replace_taskbar && !self.run.trial && self.visible && !self.game;
+        let ours = self.st.cfg.general.replace_taskbar && !self.run.trial && !self.intro && self.visible && !self.game;
         let at = |w: &wins::Win| {
             let monitor = if self.st.cfg.bar.all_screens { w.monitor } else { self.st.main };
             let icon = self.screens.iter().find(|s| s.m.id == monitor)?.icon(self.st.owner.get(&w.hwnd)?)?;
@@ -1976,7 +2051,7 @@ impl App {
             Msg::ChosenTool(t, path) => self.set(move |c| *c.tools.slot(t) = path.clone()),
             Msg::Kept(Ok(())) => self.say(tr("The settings are saved"), ""),
             Msg::Kept(Err(e)) => self.say(tr("That did not work"), &e),
-            Msg::Loaded(None) => self.say(tr("That did not work"), tr("This file does not hold settings of Smooth")),
+            Msg::Loaded(None) => self.say(tr("That did not work"), &tr("This file does not hold settings of Smooth").replace("Smooth", smooth_core::APP)),
             Msg::Loaded(Some(new)) => {
                 // Which programs start is not for a file to say that may come from somebody else.
                 self.set(|c| {
@@ -2004,6 +2079,29 @@ impl App {
                 self.after(Tick::Drives, 500);
             }
             Msg::Recycled(what) => self.say(tr("Moved to the Recycle Bin"), &what),
+            Msg::Sessions(list) => {
+                if self.st.user_sessions != list {
+                    if let Some(id) = self.st.expanded_user {
+                        if !list.iter().any(|u| u.id == id) {
+                            self.st.expanded_user = None;
+                        }
+                    }
+                    self.st.user_sessions = list;
+                    self.dirty |= topic::USERS;
+                }
+            }
+            Msg::UserSwitched(outcome) => {
+                if let os::util::session::SwitchOutcome::Failed(err) = outcome {
+                    self.say("Switch users", &err);
+                }
+                self.refresh_sessions();
+            }
+        }
+    }
+
+    pub fn refresh_sessions(&self) {
+        if !self.run.hands_off {
+            jobs::sessions(&self.link);
         }
     }
 
@@ -2094,22 +2192,37 @@ impl App {
     fn with_bar(&self, c: &Config) -> Vec<usize> {
         c.bar.bars(&self.st.displays.iter().map(|d| d.key.as_str()).collect::<Vec<_>>())
     }
+    fn primary_monitor(&self) -> isize {
+        self.screens.iter().find(|s| s.m.primary).or_else(|| self.screens.first()).map_or(0, |s| s.m.id)
+    }
     fn build(&mut self) -> Result<()> {
         self.screens.clear();
         // A game that changes the resolution brings us here while it has the screen.
         let full = wins::fullscreen(wins::foreground());
-        for m in self.monitors() {
-            let game = self.game && taken(full.as_slice(), m.id);
-            let mut o = Overlay::new(&self.gfx, &self.st, &m, full == Some(m.id), game)?;
-            if self.intro {
-                o.side = Side::Panel;
+        let monitors = self.monitors();
+        let primary = monitors.iter().find(|m| m.primary).or_else(|| monitors.first()).map_or(0, |m| m.id);
+        for m in monitors {
+            let mut o = if self.intro || self.run.install_continue {
+                if m.id == primary {
+                    let mut o = Overlay::new(&self.gfx, &self.st, &m, false, false)?;
+                    o.side = Side::Panel;
+                    o
+                } else {
+                    Overlay::new(&self.gfx, &self.st, &m, true, false)?
+                }
+            } else {
+                let game = self.game && taken(full.as_slice(), m.id);
+                Overlay::new(&self.gfx, &self.st, &m, full == Some(m.id), game)?
+            };
+            if self.intro && m.id != primary {
+                o.side = Side::Gone;
             }
             self.screens.push(o);
         }
         for s in &self.screens {
             crate::drop::accept(s.input);
         }
-        self.st.monitor = self.screens.first().map_or(0, |s| s.m.id);
+        self.st.monitor = self.primary_monitor();
         self.st.main = self.st.monitor;
         self.st.bars = self.screens.iter().map(|s| s.m.id).collect();
         // The one that told may be gone.
@@ -2283,6 +2396,9 @@ impl App {
         }
     }
     fn take_keys(&self) {
+        if self.intro {
+            return;
+        }
         let g = &self.st.cfg.general;
         let on = !self.run.trial && !self.game;
         let win_only = !self.run.trial && self.game && g.win_key;
@@ -2308,6 +2424,9 @@ impl App {
     }
     /// Hide the taskbar, take the keys: whatever the settings say.
     pub fn take_over(&mut self) {
+        if self.intro {
+            return;
+        }
         self.take_keys();
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
@@ -2329,6 +2448,9 @@ impl App {
     }
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
     fn reserve(&mut self) {
+        if self.intro {
+            return;
+        }
         let c = &self.st.cfg;
         // Nothing else tells that a window was maximised by its button. A hidden bar at the top or the right has to know it
         // too, to leave the window in front its buttons.
@@ -2581,10 +2703,30 @@ impl App {
         }
         self.aside();
     }
+    fn showcasing_install(&self) -> bool {
+        self.waiting(Tick::InstallWelcome) || self.waiting(Tick::InstallTryDone) || matches!(self.panel(), Some(What::Install(InstallStage::Welcome)))
+    }
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {
         for n in 0..self.screens.len() {
             let id = self.screens[n].m.id;
+            if self.intro || self.waiting(Tick::InstallBuild) {
+                let primary = self.primary_monitor();
+                let on_primary = id == primary;
+                let _ = self.screens[n].keep_off(&self.st, !on_primary);
+                let want = if on_primary { Side::Panel } else { Side::Gone };
+                if self.screens[n].side != want {
+                    self.screens[n].step_aside(&self.st, self.motion, want, None);
+                }
+                continue;
+            }
+            if self.showcasing_install() {
+                let _ = self.screens[n].keep_off(&self.st, false);
+                if self.screens[n].side != Side::Here {
+                    self.screens[n].step_aside(&self.st, self.motion, Side::Here, None);
+                }
+                continue;
+            }
             let full = if self.game { taken(&self.covered, id) } else { self.covered.contains(&id) };
             if self.screens[n].keep_off(&self.st, full) {
                 self.dirty |= topic::CLOCK;
@@ -2918,6 +3060,9 @@ impl App {
         self.clear_tray_menu();
         self.close_menu();
         self.shown.tip = None;
+        if self.st.expanded_user.take().is_some() {
+            self.dirty |= topic::USERS;
+        }
         let Some(p) = self.shown.panel.take() else { return };
         self.cover();
         match p.what {
@@ -2948,7 +3093,7 @@ impl App {
     /// While the switcher is open a click anywhere is about it, on every screen. It has no focus to lose that would tell of
     /// a click beside it.
     fn cover(&mut self) {
-        let on = matches!(self.panel(), Some(What::Switcher | What::Install(_)));
+        let on = matches!(self.panel(), Some(What::Switcher));
         for s in &mut self.screens {
             s.cover(&self.st, on);
         }
@@ -3548,70 +3693,103 @@ impl App {
         if self.panel() == Some(&What::Install(InstallStage::Spinning)) {
             return;
         }
+        let primary = self.primary_monitor();
         self.intro = true;
+        self.install_try = false;
+        self.st.install_close_hover = false;
         self.install_at = Some(Instant::now());
         self.install_result = None;
-        self.open(What::Install(InstallStage::Spinning), Some(self.st.monitor), None);
-        self.after(Tick::InstallReady, 950);
+        self.open(What::Install(InstallStage::Spinning), Some(primary), None);
+        let spin_ms = if !self.run.intro && !self.st.installed { 550 } else { 950 };
+        self.after(Tick::InstallReady, spin_ms);
         let link = self.link.clone();
         if self.run.intro {
             link.send(Msg::InstallDone(Ok(())));
         } else {
+            let need_uac = !util::is_elevated();
             util::thread("install", move || {
-                link.send(Msg::InstallDone(crate::install::install_files(true).map_err(|e| e.message())));
+                link.send(Msg::InstallDone(crate::install::install_files(need_uac).map_err(|e| e.message())));
             });
         }
     }
     pub fn skip_install_animation(&mut self) {
-        self.intro = false;
-        self.install_at = None;
-        self.install_result = None;
-        for s in &mut self.screens {
-            s.set_spotlight(&self.st, self.motion, false);
+        if self.panel() == Some(&What::Install(InstallStage::Spinning)) {
+            return;
         }
-        self.close(false);
-        self.aside();
+        let primary = self.primary_monitor();
+        self.intro = true;
+        self.install_try = true;
+        self.st.install_close_hover = false;
+        self.install_at = Some(Instant::now());
+        self.install_result = Some(Ok(()));
+        self.open(What::Install(InstallStage::Spinning), Some(primary), None);
+        self.after(Tick::InstallReady, 450);
     }
     pub fn finish_install_welcome(&mut self) {
+        self.cancel(Tick::InstallWelcome);
         for s in &mut self.screens {
             s.set_spotlight(&self.st, self.motion, false);
         }
         self.intro = false;
         self.close(false);
+        self.aside();
         if !self.st.cfg.general.welcomed {
             self.st.cfg.general.welcomed = true;
             self.unsaved.config = true;
             self.save();
         }
-        if !self.run.intro && !self.st.installed {
-            self.after(Tick::InstallHandoff, 380);
-        }
     }
     fn finish_install_animation(&mut self) {
         let Some(since) = self.install_at else { return };
-        if since.elapsed() < Duration::from_millis(950) {
+        let wait = if self.install_try {
+            450
+        } else if !self.run.intro && !self.st.installed {
+            550
+        } else {
+            950
+        };
+        if since.elapsed() < Duration::from_millis(wait) {
             return;
         }
         let Some(res) = self.install_result.take() else { return };
         self.install_at = None;
+        let mon = self.primary_monitor();
         match res {
             Err(e) => {
-                self.open(What::Install(InstallStage::Ready), Some(self.st.monitor), None);
+                self.install_try = false;
+                let _ = std::fs::write(util::data_dir().join("install-error.txt"), &e);
+                self.open(What::Install(InstallStage::Ready), Some(mon), None);
                 self.say(tr("That did not work"), &e);
             }
             Ok(()) => {
-                let mon = self.st.monitor;
+                let try_mode = std::mem::take(&mut self.install_try);
+                if !try_mode && !self.run.intro && !self.st.installed {
+                    self.handoff = true;
+                    self.quit();
+                    return;
+                }
                 self.intro = false;
                 self.close(false);
+                self.take_over();
                 let mut build_dur = Duration::ZERO;
                 for s in &mut self.screens {
+                    let _ = s.keep_off(&self.st, false);
                     if s.m.id == mon {
                         build_dur = s.liquid_build_bar(&self.st, self.motion);
                     } else {
                         s.step_aside(&self.st, self.motion, Side::Here, None);
                     }
                 }
-                self.after(Tick::InstallWelcome, build_dur.as_millis() as u64);
+                if try_mode {
+                    self.after(Tick::InstallTryDone, build_dur.as_millis() as u64 + 120);
+                } else {
+                    if !self.run.trial && !self.run.hands_off {
+                        util::register_restart();
+                    }
+                    self.st.autostart = crate::install::autostart();
+                    self.st.has_installed = crate::install::has_installed_copy();
+                    self.after(Tick::InstallWelcome, build_dur.as_millis() as u64);
+                }
             }
         }
     }
@@ -3831,6 +4009,7 @@ impl App {
     }
 
     pub fn quit(&mut self) {
+        util::unregister_restart();
         self.quit = true;
     }
     fn leave(&mut self) {
@@ -3847,7 +4026,10 @@ impl App {
         smooth_platform::indicator::stop();
         self.tray_hover.end();
         self.screens.clear();
-        if !self.run.trial {
+        if self.handoff {
+            crate::guard::mark_install_continue();
+            let _ = crate::install::launch_installed();
+        } else if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
             self.rooms.clone().follow_soon();
         }

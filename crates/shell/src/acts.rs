@@ -281,6 +281,16 @@ impl App {
                 wins::activate(h);
             }
             Act::ShowDesktop => self.show_desktop(),
+            Act::ExpandUser(id) => {
+                self.st.expanded_user = if self.st.expanded_user == Some(id) { None } else { Some(id) };
+                self.dirty |= topic::USERS;
+            }
+            Act::SwitchUser(id) => {
+                self.st.expanded_user = None;
+                self.dirty |= topic::USERS;
+                let link = self.link.clone();
+                util::thread("switch-user", move || link.send(jobs::Msg::UserSwitched(util::session::switch_to(id))));
+            }
             Act::Desktop(n) if n == self.st.desks.shown => self.at_desks(desks::task_view),
             Act::Desktop(n) => self.next_desk(n as isize - self.st.desks.shown as isize),
             Act::NewDesktop => self.at_desks(desks::add),

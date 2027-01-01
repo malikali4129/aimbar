@@ -208,11 +208,13 @@ pub enum Drawn {
     Mark,
     /// The same as four plain squares.
     Squares,
+    /// Circular close button (`×`), used when hovering the install pill logo.
+    Close(Color),
 }
 impl Drawn {
     /// Whether it is the sign of Start, which turns while that is open.
     pub fn turns(&self) -> bool {
-        matches!(self, Drawn::Mark | Drawn::Squares)
+        matches!(self, Drawn::Mark | Drawn::Squares | Drawn::Close(_))
     }
 }
 impl PartialEq for Drawn {
@@ -222,6 +224,7 @@ impl PartialEq for Drawn {
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) | (Drawn::Squares, Drawn::Squares) => true,
+            (Drawn::Close(a), Drawn::Close(b)) => a == b,
             _ => false,
         }
     }
@@ -602,6 +605,12 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Close(col) => {
+            let rad = r.w.min(r.h) / 2.0;
+            p.fill(r, rad, col.alpha(0.20));
+            p.stroke(r.inset(0.6, 0.6), rad, 1.1, col.alpha(0.55));
+            p.icon(g::CLOSE, r, r.h * 0.44, *col);
+        }
         // Four drops around a point, or four squares; the same in every language.
         Drawn::Mark | Drawn::Squares => {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {

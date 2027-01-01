@@ -169,7 +169,7 @@ impl App {
     fn at_the_edge(&mut self, n: usize) {
         // What is full screen has the edge to itself: a video has buttons there, and in a game the
         // pointer goes anywhere without being seen.
-        if self.screens[n].side == Side::Here || self.waiting(Tick::Reveal) || self.covered.contains(&self.screens[n].m.id) {
+        if self.intro || self.screens[n].side == Side::Here || self.waiting(Tick::Reveal) || self.covered.contains(&self.screens[n].m.id) {
             return;
         }
         // While the bar is away, a panel in the middle of the screen hears the pointer too.
@@ -413,7 +413,7 @@ impl App {
             _ => None,
         };
         self.point_at_tray(n, hit, at);
-        let corner = hit.is_none() && self.shown.menu.is_none() && self.st.start_folder.is_none() && at.is_some_and(|(x, y)| self.screens[n].on_desktop_corner(&self.st, x, y));
+        let corner = !self.intro && hit.is_none() && self.shown.menu.is_none() && self.st.start_folder.is_none() && at.is_some_and(|(x, y)| self.screens[n].on_desktop_corner(&self.st, x, y));
         let mut corner_changed = false;
         for (i, s) in self.screens.iter_mut().enumerate() {
             corner_changed |= s.hover_desktop_corner(&self.st, self.motion, corner && i == n);
@@ -451,6 +451,11 @@ impl App {
             }
         }
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
+        let over_install_close =
+            matches!(self.panel(), Some(What::Install(InstallStage::Ready))) && matches!(hit, Some((_, Slot::Sheet, Some(_)))) && spot.as_ref().is_some_and(|s| matches!(s.act, Act::Quit));
+        if std::mem::replace(&mut self.st.install_close_hover, over_install_close) != over_install_close {
+            self.dirty |= topic::VIEW;
+        }
         win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
         // Pointing chooses in the switcher only after the cursor has moved.
         if self.panel() == Some(&What::Switcher) && self.switch_cursor.is_none() {
@@ -668,6 +673,10 @@ impl App {
         self.end_peek();
         self.show_focus(None);
         let hit = self.screens[n].hit(&self.st, x, y);
+        if self.st.expanded_user.is_some() && !matches!(hit, Some((Slot::Bar(Island::Users), _))) {
+            self.st.expanded_user = None;
+            self.dirty |= topic::USERS;
+        }
         if let Some(menu) = self.shown.menu.as_ref().filter(|_| !matches!(hit, Some((Slot::Menu, _)))) {
             let open = match &menu.what {
                 What::Menu(Menu::App(id)) => Some(id.as_str()),
@@ -760,7 +769,7 @@ impl App {
             self.keep_open(h);
         }
         // Back from another window to one of ours that stayed open.
-        if slot == Slot::Sheet && matches!(self.panel(), Some(What::Settings(_) | What::Welcome(_))) && wins::foreground() != h {
+        if slot == Slot::Sheet && matches!(self.panel(), Some(What::Settings(_) | What::Welcome(_) | What::Install(_))) && wins::foreground() != h {
             self.keep_open(h);
         }
         win::capture(Some(h));
@@ -830,6 +839,10 @@ impl App {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
                 let hit = self.screens[n].hit(&self.st, x, y);
+                if self.st.expanded_user.is_some() && !matches!(hit, Some((Slot::Bar(Island::Users), _))) {
+                    self.st.expanded_user = None;
+                    self.dirty |= topic::USERS;
+                }
                 let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
                 // The page may have changed in the meantime; then this is a different button.
                 if hit != Some((slot, Some(place))) || spot.label != label || window_of(&spot.act) != window {
@@ -1492,7 +1505,7 @@ impl App {
         match k {
             VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN if ctrl && !menu && self.move_tile(k) => return,
             VK_ESCAPE if matches!(self.panel(), Some(What::Install(InstallStage::Spinning))) => return,
-            VK_ESCAPE if matches!(self.panel(), Some(What::Install(InstallStage::Ready))) => return self.skip_install_animation(),
+            VK_ESCAPE if matches!(self.panel(), Some(What::Install(InstallStage::Ready))) => return self.quit(),
             VK_ESCAPE if matches!(self.panel(), Some(What::Install(InstallStage::Welcome))) => return self.finish_install_welcome(),
             VK_ESCAPE if menu => return self.leave_menu(),
             VK_ESCAPE if self.st.start_folder.is_some() => {

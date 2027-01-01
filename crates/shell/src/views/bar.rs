@@ -260,7 +260,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
-        Island::Status | Island::Start | Island::Pinned | Island::Apps | Island::Tray | Island::Desktops => None,
+        Island::Status | Island::Start | Island::Pinned | Island::Apps | Island::Tray | Island::Desktops | Island::Users => None,
     }
 }
 
@@ -619,6 +619,108 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
     f.add(52.0, |ui, r| curve(ui, rect(r.x, 11.0, r.w, r.h - 22.0), lately, 30, 1.6));
 }
 
+fn draw_user_avatar(ui: &mut Ui, st: &State, c: &Palette, u: &smooth_platform::util::session::UserSession, r: Rect) {
+    let pic = r.center(26.0, 26.0);
+    let img = u.picture.as_ref().and_then(|p| st.icon(&format!("{}{}", crate::icons::FACE, p)));
+    match img {
+        Some(b) => ui.p.image(&b, pic, 13.0, 1.0),
+        None => {
+            let bg = if u.current { c.accent } else { c.accent.mix(c.text, 0.25).alpha(0.35) };
+            let fg = if u.current { c.on_accent } else { c.text };
+            ui.p.fill(pic, 13.0, bg);
+            let label = if u.display.is_empty() { u.name.as_str() } else { u.display.as_str() };
+            let ch: String = label.chars().next().unwrap_or('U').to_uppercase().collect();
+            ui.center(&ch, pic, 12.0, 600, fg);
+        }
+    }
+    let dot_col = if u.current { c.good } else { c.accent };
+    let (dx, dy) = (pic.right() - 3.0, pic.bottom() - 3.0);
+    ui.p.circle(dx, dy, 4.5, c.solid);
+    ui.p.circle(dx, dy, 3.0, dot_col);
+}
+
+fn users(f: &mut Flow, st: &State) {
+    use smooth_platform::util::session::UserSession;
+    let (c, edge) = (f.c, edge(st));
+    let fallback;
+    let list: &[UserSession] = if !st.user_sessions.is_empty() {
+        &st.user_sessions
+    } else {
+        let name = Some(st.cfg.general.name.trim()).filter(|n| !n.is_empty()).unwrap_or(if st.user.is_empty() { "User" } else { st.user.as_str() });
+        fallback = [UserSession { id: 0, name: name.into(), display: name.into(), domain: String::new(), active: true, current: true, picture: st.user_picture.clone() }];
+        &fallback
+    };
+    f.gap(5.0);
+    for u in list {
+        let expanded = st.expanded_user == Some(u.id);
+        let tip = format!("{} · {}", u.display, if u.current { "Active" } else { "Signed in" });
+        if f.down {
+            let u_ref = u.clone();
+            let tip_c = tip.clone();
+            f.add(34.0, |ui, r| {
+                draw_user_avatar(ui, st, &c, &u_ref, r);
+                let s = ui.spot(cell(r, edge, 32.0, 32.0), &u_ref.display, 16.0, Act::ExpandUser(u_ref.id));
+                s.alt = Act::Open(What::Menu(Menu::Bar));
+                s.tip = Some(tip_c);
+            });
+            if expanded {
+                let u_id = u.id;
+                let u_disp = u.display.clone();
+                f.add(30.0, |ui, r| {
+                    let btn = r.center(28.0, 24.0);
+                    ui.p.fill(btn, 12.0, c.accent);
+                    ui.p.icon(g::RIGHT, btn, 11.0, c.on_accent);
+                    let s = ui.spot(btn, &format!("Switch to {u_disp}"), 12.0, Act::SwitchUser(u_id));
+                    s.alt = Act::Open(What::Menu(Menu::Bar));
+                    s.tip = Some(format!("Switch to {u_disp}"));
+                });
+            }
+            continue;
+        }
+        if !expanded {
+            let u_ref = u.clone();
+            let tip_c = tip.clone();
+            f.add(34.0, |ui, r| {
+                draw_user_avatar(ui, st, &c, &u_ref, r);
+                let s = ui.spot(cell(r, edge, 32.0, 32.0), &u_ref.display, 16.0, Act::ExpandUser(u_ref.id));
+                s.alt = Act::Open(What::Menu(Menu::Bar));
+                s.tip = Some(tip_c);
+            });
+        } else {
+            let short_name = u.display.split_whitespace().next().unwrap_or(&u.name);
+            let name_w = f.wide(short_name, 12.5, 600).ceil().min(90.0);
+            let btn_label = if u.current { "Switch user" } else { "Switch" };
+            let btn_w = (f.wide(btn_label, 12.0, 600).ceil() + 26.0).max(66.0);
+            let total_w = 4.0 + 26.0 + 7.0 + name_w + 8.0 + btn_w + 4.0;
+            let u_ref = u.clone();
+            let short_owned = short_name.to_string();
+            let tip_c = tip.clone();
+            f.add(total_w, |ui, r| {
+                let pill_r = r.center(r.w, 32.0);
+                ui.p.fill(pill_r, 16.0, c.track.alpha(0.55));
+                let av_r = rect(pill_r.x + 4.0, pill_r.y, 26.0, pill_r.h);
+                draw_user_avatar(ui, st, &c, &u_ref, av_r);
+                let name_r = rect(av_r.right() + 7.0, pill_r.y, name_w, pill_r.h);
+                ui.text(&short_owned, name_r, 12.5, 600, c.text);
+                let collapse_r = rect(pill_r.x, pill_r.y, 4.0 + 26.0 + 7.0 + name_w + 4.0, pill_r.h);
+                let cs = ui.spot(collapse_r, &u_ref.display, 16.0, Act::ExpandUser(u_ref.id));
+                cs.alt = Act::Open(What::Menu(Menu::Bar));
+                cs.tip = Some(tip_c);
+
+                let btn_r = rect(pill_r.right() - 4.0 - btn_w, pill_r.cy() - 13.0, btn_w, 26.0);
+                ui.p.fill(btn_r, 13.0, c.accent);
+                let label_w = (btn_w - 20.0).max(0.0);
+                ui.center(btn_label, rect(btn_r.x + 6.0, btn_r.y, label_w, btn_r.h), 12.0, 600, c.on_accent);
+                ui.p.icon(g::RIGHT, rect(btn_r.right() - 16.0, btn_r.y, 12.0, btn_r.h), 10.0, c.on_accent);
+                let bs = ui.spot(btn_r, btn_label, 13.0, Act::SwitchUser(u_ref.id));
+                bs.alt = Act::Open(What::Menu(Menu::Bar));
+                bs.tip = Some(if u_ref.current { "Switch to another user".into() } else { format!("Switch to {}", u_ref.display) });
+            });
+        }
+    }
+    f.gap(5.0);
+}
+
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
@@ -630,6 +732,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::Desktops => return desks(f, st),
+        Island::Users => return users(f, st),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);
@@ -1988,5 +2091,25 @@ mod tests {
         assert_eq!(super::spaced("482913"), "482 913");
         assert_eq!(super::spaced("1234"), "1234");
         assert_eq!(super::spaced("AB-12-CD"), "AB-12-CD");
+    }
+    #[test]
+    fn the_users_island_expands_when_selected_and_fits_upright() {
+        use super::*;
+        use smooth_platform::util::session::UserSession;
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let ctx = Ctx { apps: 4, monitor: 0, w: 1920.0, h: 1080.0 };
+        let mut st = State::new(Default::default(), plain());
+        st.user_sessions = vec![
+            UserSession { id: 1, name: "alice".into(), display: "Alice Smith".into(), domain: "PC".into(), active: true, current: true, picture: None },
+            UserSession { id: 2, name: "bob".into(), display: "Bob".into(), domain: "PC".into(), active: false, current: false, picture: None },
+        ];
+        let collapsed = size(&st, &sh, ctx, Island::Users).0;
+        st.expanded_user = Some(2);
+        let expanded = size(&st, &sh, ctx, Island::Users).0;
+        assert!(expanded > collapsed, "{expanded} should be wider than {collapsed}");
+        st.cfg.bar.edge = Edge::Left;
+        let upright = size(&st, &sh, ctx, Island::Users);
+        assert_eq!(upright.0, H);
+        assert!(upright.1 > 60.0);
     }
 }

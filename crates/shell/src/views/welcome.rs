@@ -16,9 +16,15 @@ pub fn draw_install(ui: &mut Ui, stage: InstallStage) {
     match stage {
         InstallStage::Ready => {
             let mut r = a.inset(14.0, 12.0);
-            let logo = r.cut_left(30.0).center(28.0, 28.0);
-            mark(ui, logo);
-            r.cut_left(12.0);
+            let logo_hit = r.cut_left(34.0).center(34.0, 34.0);
+            let s = ui.spot(logo_hit, "Close Aimbar", 17.0, Act::Quit);
+            s.tip = Some("Close".into());
+            if ui.st.install_close_hover {
+                ui.out.sprites.push(Sprite { key: "install:close".into(), r: logo_hit.center(30.0, 30.0), draw: Drawn::Close(c.bad), badge: None, magnify: false });
+            } else {
+                ui.out.sprites.push(Sprite { key: "install:mark".into(), r: logo_hit.center(28.0, 28.0), draw: Drawn::Mark, badge: None, magnify: false });
+            }
+            r.cut_left(10.0);
             let try_btn = r.cut_right(58.0).center(54.0, 36.0);
             r.cut_right(6.0);
             ui.button(r.center(r.w, 40.0), None, "Install Aimbar", Kind::Primary, Act::StartInstall);

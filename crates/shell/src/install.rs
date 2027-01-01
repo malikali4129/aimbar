@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use windows::core::{w, Error, HSTRING};
 use windows::Win32::Foundation::E_FAIL;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -58,18 +58,30 @@ fn current_user() -> String {
         format!("{domain}\\{user}")
     }
 }
-fn task_xml(target: &Path, user: &str) -> String {
+fn task_xml(target: &Path, user: &str, on_unlock: bool) -> String {
     let cmd = xml_escape(&target.to_string_lossy());
     let u = xml_escape(user);
     let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).map(|p| format!("\n      <WorkingDirectory>{}</WorkingDirectory>", xml_escape(&p.to_string_lossy()))).unwrap_or_default();
+    let unlock = if on_unlock {
+        format!(
+            r#"
+    <SessionStateChangeTrigger>
+      <Enabled>true</Enabled>
+      <StateChange>SessionUnlock</StateChange>
+      <UserId>{u}</UserId>
+    </SessionStateChangeTrigger>"#
+        )
+    } else {
+        String::new()
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Triggers>
     <LogonTrigger>
       <Enabled>true</Enabled>
       <UserId>{u}</UserId>
-    </LogonTrigger>
+    </LogonTrigger>{unlock}
   </Triggers>
   <Principals>
     <Principal id="Author">
@@ -125,16 +137,14 @@ fn schtasks() -> Command {
     cmd.stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0);
     cmd
 }
-fn query_task() -> Option<String> {
+fn query_task_xml() -> Option<String> {
     let out = schtasks().args(["/Query", "/TN", TASK, "/XML"]).output().ok()?;
-    out.status.success().then(|| task_command(&decode_output(&out.stdout))).flatten()
+    out.status.success().then(|| decode_output(&out.stdout))
 }
-fn create_task(target: &Path) -> bool {
-    let user = current_user();
-    if user.is_empty() {
-        return false;
-    }
-    let xml = task_xml(target, &user);
+fn query_task() -> Option<String> {
+    query_task_xml().and_then(|x| task_command(&x))
+}
+fn create_task_xml(xml: &str) -> bool {
     let mut bytes = Vec::with_capacity(2 + xml.len() * 2);
     bytes.extend_from_slice(&[0xFF, 0xFE]);
     for u in xml.encode_utf16() {
@@ -147,6 +157,13 @@ fn create_task(target: &Path) -> bool {
     let ok = schtasks().args(["/Create", "/TN", TASK, "/XML"]).arg(&tmp).arg("/F").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
     let _ = std::fs::remove_file(&tmp);
     ok
+}
+fn create_task(target: &Path) -> bool {
+    let user = current_user();
+    if user.is_empty() {
+        return false;
+    }
+    create_task_xml(&task_xml(target, &user, true)) || create_task_xml(&task_xml(target, &user, false))
 }
 fn delete_task() {
     let _ = schtasks().args(["/Delete", "/TN", TASK, "/F"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
@@ -187,11 +204,15 @@ pub fn autostart() -> bool {
     query_task().is_some_and(|c| Path::new(&c).is_file()) || run_entry_valid().is_some()
 }
 /// The copy that was to start with Windows is gone or lies elsewhere now: then it is this one.
-/// Also upgrades legacy `Run` entries to a zero-delay Scheduled Task without changing which copy runs.
+/// Also upgrades legacy `Run` entries and v1.2 tasks to the Windows 10/11 v1.4 Scheduled Task without changing which copy runs.
 pub fn mend_autostart() {
-    if let Some(cmd) = query_task() {
-        if !Path::new(&cmd).is_file() {
-            let _ = enable_autostart_for(&exe());
+    if let Some(xml) = query_task_xml() {
+        if let Some(cmd) = task_command(&xml) {
+            if !Path::new(&cmd).is_file() {
+                let _ = enable_autostart_for(&exe());
+            } else if xml.contains("version=\"1.2\"") {
+                let _ = create_task(Path::new(&cmd));
+            }
         }
     } else if let Some(valid_target) = run_entry_valid() {
         if create_task(&valid_target) {
@@ -234,9 +255,20 @@ fn stop(file: &Path) -> Done {
     Err(wrong(tr("Smooth is still running").replace("Smooth", APP)))
 }
 
+fn same_path(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('/', "\\");
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_lowercase()
+    };
+    norm(a) == norm(b)
+}
 /// Whether this is the installed copy, and not one that runs from where it was downloaded to.
 pub fn installed() -> bool {
-    exe() == home().join("aimbar.exe")
+    same_path(&exe(), &home().join("aimbar.exe"))
+}
+/// Whether an installed copy exists on this computer (even if running a separate dev/downloaded exe).
+pub fn has_installed_copy() -> bool {
+    installed() || home().join("aimbar.exe").is_file()
 }
 /// Install from inside the running program. A second process does it, as this one has to leave for the installed copy.
 pub fn begin() -> Done {
@@ -246,14 +278,20 @@ pub fn begin() -> Done {
 /// Does not quit this process or launch the installed copy yet. If denied and `elevate_on_deny` is true, asks for UAC.
 pub fn install_files(elevate_on_deny: bool) -> Done {
     let run = || -> Done {
-        // Shortcuts are written by a COM object.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+        // `util::thread` initializes COM as MTA; switch this worker thread to STA for IShellLinkW.
+        unsafe {
+            CoUninitialize();
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
         let (from, to) = (exe(), home().join("aimbar.exe"));
         if from != to {
             std::fs::create_dir_all(home()).map_err(wrong)?;
             std::fs::copy(&from, &to).map_err(wrong)?;
         }
         let path = to.to_string_lossy();
+        if let Some(dir) = shortcut().parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
         apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"))?;
         let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
         for (k, v) in [
@@ -286,8 +324,12 @@ pub fn install_files(elevate_on_deny: bool) -> Done {
     }
 }
 /// Start the installed copy detached from this process.
+/// When running elevated, launch via `explorer.exe` so Aimbar runs at normal user integrity.
 pub fn launch_installed() -> Done {
     let to = home().join("aimbar.exe");
+    if util::is_elevated() && Command::new(util::system("explorer.exe")).arg(&to).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok() {
+        return Ok(());
+    }
     let spawn = |flags: u32| Command::new(&to).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn();
     let base = CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0;
     spawn(base | CREATE_BREAKAWAY_FROM_JOB.0).or_else(|_| spawn(base)).map(drop).map_err(wrong)
@@ -537,19 +579,28 @@ mod tests {
     #[test]
     fn task_xml_escapes_and_round_trips_command() {
         let path = Path::new(r"C:\Users\Ali & Team\AppData\Local\Programs\Aimbar\aimbar.exe");
-        let xml = task_xml(path, r"MYPC\Ali & Team");
+        let xml = task_xml(path, r"MYPC\Ali & Team", true);
+        assert!(xml.contains("version=\"1.4\""));
         assert!(xml.contains("<LogonTrigger>"));
+        assert!(xml.contains("<SessionStateChangeTrigger>"));
+        assert!(xml.contains("<StateChange>SessionUnlock</StateChange>"));
+        assert!(xml.contains("<LogonType>InteractiveToken</LogonType>"));
         assert!(xml.contains("<UserId>MYPC\\Ali &amp; Team</UserId>"));
         assert!(xml.contains("<Priority>4</Priority>"));
         assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
         assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
         assert!(xml.contains("<Command>C:\\Users\\Ali &amp; Team\\AppData\\Local\\Programs\\Aimbar\\aimbar.exe</Command>"));
         assert_eq!(task_command(&xml).as_deref(), Some(r"C:\Users\Ali & Team\AppData\Local\Programs\Aimbar\aimbar.exe"));
+
+        let fallback = task_xml(path, r"MYPC\Ali & Team", false);
+        assert!(fallback.contains("version=\"1.4\""));
+        assert!(fallback.contains("<LogonTrigger>"));
+        assert!(!fallback.contains("<SessionStateChangeTrigger>"));
     }
     #[test]
     fn disabled_task_is_ignored() {
-        let xml =
-            task_xml(Path::new(r"C:\Apps\aimbar.exe"), r"PC\User").replace("<Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>", "<Settings>\n    <Enabled>false</Enabled>");
+        let xml = task_xml(Path::new(r"C:\Apps\aimbar.exe"), r"PC\User", true)
+            .replace("<Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>", "<Settings>\n    <Enabled>false</Enabled>");
         assert_eq!(task_command(&xml), None);
     }
 

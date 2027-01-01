@@ -11,8 +11,10 @@ use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::Recovery::{RegisterApplicationRestart, UnregisterApplicationRestart, RESTART_NO_CRASH, RESTART_NO_HANG};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetSystemWindowsDirectoryW};
 use windows::Win32::System::Threading::*;
@@ -430,6 +432,41 @@ pub fn run(target: &str, args: &str, admin: bool) -> bool {
         r.0 as isize > 32
     }
 }
+/// Register Aimbar with Windows Restart Manager so Windows 11 ARSO / restartable apps
+/// can pre-launch it seamlessly behind the lock screen after sign-in or updates.
+pub fn register_restart() {
+    unsafe {
+        let _ = RegisterApplicationRestart(PCWSTR::null(), RESTART_NO_CRASH | RESTART_NO_HANG);
+    }
+}
+/// Remove restart registration on an intentional user quit.
+pub fn unregister_restart() {
+    unsafe {
+        let _ = UnregisterApplicationRestart();
+    }
+}
+/// Whether the current process is running elevated (administrator token).
+pub fn is_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let ok = GetTokenInformation(token, TokenElevation, Some(&mut elev as *mut _ as _), size_of::<TOKEN_ELEVATION>() as u32, &mut len).is_ok();
+        let _ = CloseHandle(token);
+        ok && elev.TokenIsElevated != 0
+    }
+}
+/// Relaunch an executable elevated (UAC prompt) without waiting for it to exit.
+pub fn relaunch_elevated(target: &str, args: &str) -> bool {
+    let dir = std::path::Path::new(target).parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    unsafe {
+        let r = ShellExecuteW(None, w!("runas"), &HSTRING::from(target), &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNORMAL);
+        r.0 as isize > 32
+    }
+}
 /// Run an executable elevated (UAC prompt), wait up to 60s for it to finish, and return whether it exited cleanly.
 pub fn run_elevated_wait(target: &str, args: &str) -> bool {
     let dir = std::path::Path::new(target).parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -644,8 +681,37 @@ pub fn user_name() -> String {
 
 /// The picture of the account, if one was ever chosen. Windows keeps it as files of several sizes.
 pub fn account_picture() -> Option<String> {
-    let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\{}", own_sid()?);
+    account_picture_for_sid(&own_sid()?)
+}
+/// The picture of any local or domain account by its string SID.
+pub fn account_picture_for_sid(sid: &str) -> Option<String> {
+    let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\{sid}");
     ["Image192", "Image208", "Image240", "Image448", "Image96"].into_iter().filter_map(|n| reg_text(HKEY_LOCAL_MACHINE, &key, n)).find(|p| Path::new(p).is_file())
+}
+fn sid_string(sid: windows::Win32::Security::PSID) -> Option<String> {
+    use windows::Win32::Security::*;
+    unsafe {
+        if sid.0.is_null() {
+            return None;
+        }
+        let who = (*GetSidIdentifierAuthority(sid)).Value.iter().fold(0, |n, b| n << 8 | *b as u64);
+        let parts = (0..*GetSidSubAuthorityCount(sid) as u32).map(|i| *GetSidSubAuthority(sid, i));
+        Some(parts.fold(format!("S-1-{who}"), |s, p| format!("{s}-{p}")))
+    }
+}
+/// Resolve a Windows account name (with optional domain) to its string SID.
+pub fn lookup_sid(domain: &str, user: &str) -> Option<String> {
+    use windows::Win32::Security::*;
+    let account = if domain.is_empty() { user.to_string() } else { format!(r"{domain}\{user}") };
+    let wide: Vec<u16> = account.encode_utf16().chain([0]).collect();
+    let mut sid_buf = [0u8; 68];
+    let mut sid_len = sid_buf.len() as u32;
+    let mut dom_buf = [0u16; 256];
+    let mut dom_len = dom_buf.len() as u32;
+    let mut use_kind = SID_NAME_USE::default();
+    let ok = unsafe { LookupAccountNameW(None, PCWSTR(wide.as_ptr()), Some(PSID(sid_buf.as_mut_ptr() as _)), &mut sid_len, Some(PWSTR(dom_buf.as_mut_ptr())), &mut dom_len, &mut use_kind) };
+    ok.ok()?;
+    sid_string(PSID(sid_buf.as_mut_ptr() as _))
 }
 /// The number of the account, the way the registry writes it.
 fn own_sid() -> Option<String> {
@@ -659,23 +725,135 @@ fn own_sid() -> Option<String> {
         let _ = CloseHandle(t);
         r.ok()?;
         let sid = (*(b.as_ptr() as *const TOKEN_USER)).User.Sid;
-        let who = (*GetSidIdentifierAuthority(sid)).Value.iter().fold(0, |n, b| n << 8 | *b as u64);
-        let parts = (0..*GetSidSubAuthorityCount(sid) as u32).map(|i| *GetSidSubAuthority(sid, i));
-        Some(parts.fold(format!("S-1-{who}"), |s, p| format!("{s}-{p}")))
+        sid_string(sid)
     }
 }
 
 pub mod session {
-    //! Lock, sleep, hibernate, sign out, restart, shut down.
+    //! Lock, sleep, hibernate, sign out, restart, shut down, and switching user sessions.
     use windows::core::*;
     use windows::Win32::Foundation::*;
     use windows::Win32::Security::*;
     use windows::Win32::System::Power::*;
+    use windows::Win32::System::RemoteDesktop::*;
     use windows::Win32::System::Shutdown::*;
     use windows::Win32::System::Threading::*;
     use windows::Win32::UI::WindowsAndMessaging::*;
 
     const HIBERFILE_REDUCED: u8 = 1;
+
+    /// A signed-in interactive Windows user session.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct UserSession {
+        pub id: u32,
+        pub name: String,
+        pub display: String,
+        pub domain: String,
+        pub active: bool,
+        pub current: bool,
+        pub picture: Option<String>,
+    }
+
+    /// Result of attempting to switch to another user session.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum SwitchOutcome {
+        Connected,
+        SwitchedScreen,
+        Failed(String),
+    }
+
+    /// The Windows Terminal Services session ID of this process.
+    pub fn current_id() -> u32 {
+        let mut id = 0u32;
+        unsafe {
+            let _ = ProcessIdToSessionId(GetCurrentProcessId(), &mut id);
+        }
+        id
+    }
+
+    unsafe fn query_str(session_id: u32, class: WTS_INFO_CLASS) -> String {
+        let mut buf: PWSTR = PWSTR::null();
+        let mut bytes = 0u32;
+        let ok = unsafe { WTSQuerySessionInformationW(None, session_id, class, &mut buf, &mut bytes) };
+        if ok.is_err() || buf.is_null() {
+            return String::new();
+        }
+        let s = unsafe { buf.to_string() }.unwrap_or_default();
+        unsafe {
+            WTSFreeMemory(buf.0 as _);
+        }
+        s
+    }
+
+    /// Enumerate all active and disconnected user sessions on this machine.
+    pub fn sessions() -> Vec<UserSession> {
+        let own = current_id();
+        let mut out = Vec::new();
+        let mut ptr: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
+        let mut count = 0u32;
+        let ok = unsafe { WTSEnumerateSessionsW(None, 0, 1, &mut ptr, &mut count) };
+        if ok.is_ok() && !ptr.is_null() {
+            let list = unsafe { std::slice::from_raw_parts(ptr, count as usize) };
+            for info in list {
+                let id = info.SessionId;
+                if id == 0 || (info.State != WTSActive && info.State != WTSDisconnected) {
+                    continue;
+                }
+                let name = unsafe { query_str(id, WTSUserName) };
+                if name.is_empty() {
+                    continue;
+                }
+                let domain = unsafe { query_str(id, WTSDomainName) };
+                let current = id == own;
+                let active = info.State == WTSActive;
+                let display = if current {
+                    let me = super::user_name();
+                    if me.is_empty() {
+                        name.clone()
+                    } else {
+                        me
+                    }
+                } else {
+                    let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI\SessionData\{id}");
+                    super::reg_text(windows::Win32::System::Registry::HKEY_LOCAL_MACHINE, &key, "LoggedOnDisplayName").filter(|s| !s.trim().is_empty()).unwrap_or_else(|| name.clone())
+                };
+                let picture = if current { super::account_picture() } else { super::lookup_sid(&domain, &name).and_then(|sid| super::account_picture_for_sid(&sid)) };
+                out.push(UserSession { id, name, display, domain, active, current, picture });
+            }
+            unsafe {
+                WTSFreeMemory(ptr as _);
+            }
+        }
+        out.sort_by_key(|u| (!u.current, u.id));
+        if out.is_empty() {
+            let me = super::user_name();
+            let name = if me.is_empty() { "User".into() } else { me };
+            out.push(UserSession { id: own, display: name.clone(), name, domain: String::new(), active: true, current: true, picture: super::account_picture() });
+        }
+        out
+    }
+
+    /// Switch to `target_id` using documented Windows Terminal Services APIs.
+    /// Attempts direct `WTSConnectSessionW` (empty password) when permitted by Windows (e.g. admin to
+    /// a passwordless session). If Windows denies access or requires credentials (as for non-admin
+    /// accounts or password/PIN-protected sessions), falls back to Fast User Switching via
+    /// `WTSDisconnectSession` so every user can switch cleanly while keeping running apps alive.
+    pub fn switch_to(target_id: u32) -> SwitchOutcome {
+        let own = current_id();
+        if target_id != 0 && target_id != own {
+            let empty = [0u16];
+            if unsafe { WTSConnectSessionW(target_id, own, PCWSTR(empty.as_ptr()), false) }.is_ok() {
+                return SwitchOutcome::Connected;
+            }
+        }
+        if unsafe { WTSDisconnectSession(None, WTS_CURRENT_SESSION, false) }.is_ok() {
+            return SwitchOutcome::SwitchedScreen;
+        }
+        if unsafe { LockWorkStation() }.is_ok() {
+            return SwitchOutcome::SwitchedScreen;
+        }
+        SwitchOutcome::Failed("Could not switch user session".into())
+    }
 
     pub fn lock() {
         unsafe {

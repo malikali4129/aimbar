@@ -322,6 +322,103 @@ impl Spinner {
     }
 }
 
+/// Glow particle ribbons streaming inward from all four screen corners to converge at `to` over ~2 seconds.
+/// Returns `(visual, total_duration)`.
+pub fn corner_gather(gfx: &Gfx, screen: (f32, f32), to: (f32, f32), scale: f32, accent: Color) -> Result<(ContainerVisual, Duration)> {
+    let c = &gfx.compositor;
+    let root = c.CreateContainerVisual()?;
+    let ease_x = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.22, Y: 0.0 }, Vector2 { X: 0.16, Y: 1.0 })?;
+    let ease_y = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.42, Y: 0.0 }, Vector2 { X: 0.16, Y: 1.0 })?;
+    let glow_a = light(c, accent.alpha(0.95))?;
+    let glow_b = light(c, accent.mix(Color::WHITE, 0.55).alpha(0.95))?;
+    let glow_c = light(c, Color::WHITE.alpha(0.92))?;
+    let flight = Duration::from_millis(1450);
+    let corners = [(0.0, 0.0), (screen.0, 0.0), (0.0, screen.1), (screen.0, screen.1)];
+    for (sx, sy) in corners {
+        let (dx, dy) = (to.0 - sx, to.1 - sy);
+        let len = dx.hypot(dy).max(1.0);
+        // Slight orthogonal curve so the 4 ribbons swirl gracefully into the center.
+        let (nx, ny) = (-dy / len, dx / len);
+        let bend = 96.0 * scale;
+        let (mid_x, mid_y) = (sx + dx * 0.48 + nx * bend, sy + dy * 0.48 + ny * bend);
+        for trail in 0..12usize {
+            let size = (34.0 - trail as f32 * 2.2).max(10.0) * scale;
+            let half = size / 2.0;
+            let delay = Duration::from_millis(trail as u64 * 42);
+            let v = c.CreateSpriteVisual()?;
+            v.SetSize(Vector2 { X: size, Y: size })?;
+            v.SetCenterPoint(Vector3 { X: half, Y: half, Z: 0.0 })?;
+            v.SetBrush(match trail % 3 {
+                0 => &glow_b,
+                1 => &glow_a,
+                _ => &glow_c,
+            })?;
+            v.SetOpacity(0.0)?;
+            let travel = |name: &HSTRING, s: f32, m: f32, e: f32, ef: &CubicBezierEasingFunction| -> Result<()> {
+                let a = c.CreateScalarKeyFrameAnimation()?;
+                a.InsertKeyFrame(0.0, s)?;
+                a.InsertKeyFrameWithEasingFunction(0.46, m, ef)?;
+                a.InsertKeyFrameWithEasingFunction(1.0, e, ef)?;
+                a.SetDuration(span(flight))?;
+                if !delay.is_zero() {
+                    a.SetDelayTime(span(delay))?;
+                    a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+                }
+                v.StartAnimation(name, &a)
+            };
+            travel(h!("Offset.X"), sx - half, mid_x - half, to.0 - half, &ease_x)?;
+            travel(h!("Offset.Y"), sy - half, mid_y - half, to.1 - half, &ease_y)?;
+            let pop = c.CreateScalarKeyFrameAnimation()?;
+            for (t, k) in [(0.0, 0.30), (0.32, 1.25), (0.78, 0.90), (1.0, 0.18)] {
+                pop.InsertKeyFrame(t, k)?;
+            }
+            pop.SetDuration(span(flight))?;
+            if !delay.is_zero() {
+                pop.SetDelayTime(span(delay))?;
+                pop.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+            }
+            v.StartAnimation(h!("Scale.X"), &pop)?;
+            v.StartAnimation(h!("Scale.Y"), &pop)?;
+            let fade_a = c.CreateScalarKeyFrameAnimation()?;
+            for (t, k) in [(0.0, 0.0), (0.14, 1.0), (0.80, 0.94), (1.0, 0.0)] {
+                fade_a.InsertKeyFrame(t, k)?;
+            }
+            fade_a.SetDuration(span(flight))?;
+            if !delay.is_zero() {
+                fade_a.SetDelayTime(span(delay))?;
+                fade_a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+            }
+            v.StartAnimation(h!("Opacity"), &fade_a)?;
+            root.Children()?.InsertAtTop(&v)?;
+        }
+    }
+    // Pill-proportioned convergence flash right as the Install Aimbar pill materializes.
+    let (bw, bh) = (168.0 * scale, 86.0 * scale);
+    let burst = c.CreateSpriteVisual()?;
+    burst.SetSize(Vector2 { X: bw, Y: bh })?;
+    burst.SetOffset(Vector3 { X: to.0 - bw / 2.0, Y: to.1 - bh / 2.0, Z: 0.0 })?;
+    burst.SetCenterPoint(Vector3 { X: bw / 2.0, Y: bh / 2.0, Z: 0.0 })?;
+    burst.SetBrush(&light(c, accent.mix(Color::WHITE, 0.42).alpha(0.92))?)?;
+    burst.SetOpacity(0.0)?;
+    let burst_delay = Duration::from_millis(1460);
+    let burst_dur = Duration::from_millis(480);
+    let b_anim = |keys: &[(f32, f32)], name: &HSTRING| -> Result<()> {
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        for (t, k) in keys {
+            a.InsertKeyFrame(*t, *k)?;
+        }
+        a.SetDuration(span(burst_dur))?;
+        a.SetDelayTime(span(burst_delay))?;
+        a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+        burst.StartAnimation(name, &a)
+    };
+    b_anim(&[(0.0, 0.20), (0.36, 1.32), (1.0, 0.92)], h!("Scale.X"))?;
+    b_anim(&[(0.0, 0.20), (0.36, 1.32), (1.0, 0.92)], h!("Scale.Y"))?;
+    b_anim(&[(0.0, 0.0), (0.24, 0.95), (1.0, 0.0)], h!("Opacity"))?;
+    root.Children()?.InsertAtTop(&burst)?;
+    Ok((root, Duration::from_millis(2050)))
+}
+
 /// Liquid orb melt that streams comet-like droplets to each island sequentially and ripples on arrival.
 /// Returns `(visual, total_duration)`.
 pub fn liquid_build(gfx: &Gfx, from: (f32, f32), islands: &[(Rect, Duration)], scale: f32, accent: Color) -> Result<(ContainerVisual, Duration)> {

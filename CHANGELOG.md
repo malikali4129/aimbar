@@ -3,6 +3,19 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.8
+
+### New
+
+- **Switch users pill:** new **Switch users** island (Settings → Islands) showing circular profile avatars for signed-in Windows sessions with active indicators; clicking an avatar expands it inline into a **Switch** button (uses `WTSConnectSessionW` when permitted, with automatic Windows Fast User Switching `WTSDisconnectSession` fallback for non-admin and password/PIN-protected accounts).
+- **Backup & import in Settings → General:** save and load Aimbar settings files and open the data folder directly from General settings.
+
+### Better
+
+- **Seamless first-run installer:** UAC elevation now runs upfront before any UI; the installer launches only on the primary monitor with a 2-second four-corner glow particle gather after minimizing windows, a tight hover-to-close (`×`) install pill, and zero-reload handoff into the installed copy where the liquid particle build and Spotlight Welcome run cleanly without tray/Wallpaper Engine stutter or autohide flicker.
+- **Startup & autostart reliability:** upgraded Scheduled Task registration to Windows 10/11 v1.4 with `LogonTrigger` + `SessionUnlock` fallback, fixed COM apartment initialization during install, and hid the **Install Aimbar** button whenever an installed copy is already present.
+- **Visuals & releases:** default shadow intensity set to `5%`, updated remaining Smooth labels to Aimbar, and versioned release binaries (`aimbar-<version>.exe` / `aimbar-<version>-arm64.exe`) with matching updater support.
+
 ## 0.7.7
 
 ### New

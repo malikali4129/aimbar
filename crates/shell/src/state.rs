@@ -414,6 +414,8 @@ pub enum Act {
     CropLock(Option<isize>),
     Quit,
     RestartExplorer,
+    ExpandUser(u32),
+    SwitchUser(u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -631,6 +633,10 @@ pub struct State {
     pub fonts: Vec<String>,
     /// The file of the picture of the account.
     pub user_picture: Option<String>,
+    /// Signed-in Windows user sessions for the Switch users pill.
+    pub user_sessions: Vec<os::util::session::UserSession>,
+    /// Session ID whose avatar is currently expanded inline into a Switch button.
+    pub expanded_user: Option<u32>,
 
     pub apps: Vec<os::apps::App>,
     pub wins: Vec<os::wins::Win>,
@@ -806,6 +812,10 @@ pub struct State {
     pub autostart: bool,
     /// This is the copy that `--install` made.
     pub installed: bool,
+    /// An installed copy exists at `%LOCALAPPDATA%\Programs\Aimbar\aimbar.exe`.
+    pub has_installed: bool,
+    /// Pointer is over the logo/close button on the interactive install pill.
+    pub install_close_hover: bool,
     /// How far the settings were moved from the middle of the screen.
     pub settings_at: (f32, f32),
 }
@@ -868,6 +878,8 @@ impl State {
             user: String::new(),
             fonts: vec![],
             user_picture: None,
+            user_sessions: vec![],
+            expanded_user: None,
             apps: vec![],
             wins: vec![],
             away: vec![],
@@ -986,6 +998,8 @@ impl State {
             claude_ready: false,
             autostart: false,
             installed: false,
+            has_installed: false,
+            install_close_hover: false,
             settings_at: (0.0, 0.0),
         }
     }

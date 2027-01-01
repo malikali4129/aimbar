@@ -56,10 +56,13 @@ pub fn read(json: &str) -> Option<Release> {
     if ["draft", "prerelease"].iter().any(|k| v.get(k).and_then(Value::as_bool).unwrap_or(false)) {
         return None;
     }
-    let file = v.get("assets")?.as_array()?.iter().find(|a| text(a, "name") == FILE)?;
+    let version = Version::parse(&text(&v, "tag_name"))?;
+    let versioned = if cfg!(target_arch = "aarch64") { format!("aimbar-{version}-arm64.exe") } else { format!("aimbar-{version}.exe") };
+    let assets = v.get("assets")?.as_array()?;
+    let file = assets.iter().find(|a| text(a, "name").eq_ignore_ascii_case(&versioned)).or_else(|| assets.iter().find(|a| text(a, "name").eq_ignore_ascii_case(FILE)))?;
     let digest = text(file, "digest").to_lowercase();
     let r = Release {
-        version: Version::parse(&text(&v, "tag_name"))?,
+        version,
         notes: notes(&text(&v, "body")),
         url: text(file, "browser_download_url"),
         size: file.get("size")?.as_u64()?,
@@ -191,6 +194,36 @@ mod tests {
             v["assets"].as_array_mut().unwrap().insert(0, other);
         });
         assert_eq!(r.unwrap().size, 3_000_000);
+    }
+    #[test]
+    fn versioned_release_asset_is_matched_for_processor() {
+        let own = if cfg!(target_arch = "aarch64") { "aimbar-0.7.8-arm64.exe" } else { "aimbar-0.7.8.exe" };
+        let other = if cfg!(target_arch = "aarch64") { "aimbar-0.7.8.exe" } else { "aimbar-0.7.8-arm64.exe" };
+        let r = answer(|v| {
+            v["tag_name"] = "v0.7.8".into();
+            v["html_url"] = format!("https://github.com/{REPO}/releases/tag/v0.7.8").into();
+            v["assets"] = serde_json::json!([
+                {
+                    "name": other, "size": 1, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+                    "browser_download_url": format!("https://github.com/{REPO}/releases/download/v0.7.8/{other}"),
+                },
+                {
+                    "name": own, "size": 4_200_000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+                    "browser_download_url": format!("https://github.com/{REPO}/releases/download/v0.7.8/{own}"),
+                },
+            ]);
+        })
+        .unwrap();
+        assert_eq!((r.version, r.size), (Version(0, 7, 8), 4_200_000));
+        assert!(r.url.ends_with(own));
+
+        let wrong_only = answer(|v| {
+            v["tag_name"] = "v0.7.8".into();
+            v["html_url"] = format!("https://github.com/{REPO}/releases/tag/v0.7.8").into();
+            v["assets"][0]["name"] = other.into();
+            v["assets"][0]["browser_download_url"] = format!("https://github.com/{REPO}/releases/download/v0.7.8/{other}").into();
+        });
+        assert_eq!(wrong_only, None);
     }
     /// Whatever cannot be checked, or comes from somewhere else, is not offered.
     #[test]

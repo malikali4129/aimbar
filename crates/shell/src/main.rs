@@ -91,6 +91,21 @@ fn main() {
 }
 
 fn run(trial: bool, intro: bool) {
+    let var = |k: &str| std::env::var(k).ok();
+    let hands_off = var("SMOOTH_TEST").is_some();
+    let no_uac = var("SMOOTH_NO_UAC").is_some();
+    let will_intro = intro || (!install::installed() && !trial && !hands_off);
+    if will_intro {
+        if guard::running() && win::call(win::Call::Show).is_some() {
+            return;
+        }
+        if !util::is_elevated() && !no_uac {
+            let me = std::env::current_exe().unwrap_or_default().to_string_lossy().into_owned();
+            let args = if intro { "--intro" } else { "" };
+            let _ = util::relaunch_elevated(&me, args);
+            return;
+        }
+    }
     let since = Instant::now();
     while !guard::alone() {
         // One that is about to end no longer answers. Then this one takes its place.
@@ -99,15 +114,18 @@ fn run(trial: bool, intro: bool) {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let var = |k: &str| std::env::var(k).ok();
+    let install_continue = !will_intro && guard::take_install_continue();
     let screens = var("SMOOTH_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
-    let how = app::Run { trial, hands_off: var("SMOOTH_TEST").is_some(), screens, intro };
+    let how = app::Run { trial, hands_off, screens, intro, install_continue };
     if !trial {
-        // A copy that did not end properly may have left the taskbar hidden.
-        taskbar::give_back(PATIENCE);
+        if !install_continue {
+            // A copy that did not end properly may have left the taskbar hidden.
+            taskbar::give_back(PATIENCE);
+        }
         guard::start();
-        if !how.hands_off {
+        if !how.hands_off && !will_intro {
             install::mend_autostart();
+            util::register_restart();
         }
     }
     let before = std::panic::take_hook();

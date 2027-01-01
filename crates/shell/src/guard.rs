@@ -2,6 +2,7 @@
 //! Windows taskbar comes back.
 use smooth_platform::{taskbar, util};
 use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 use windows::core::HSTRING;
@@ -69,6 +70,14 @@ pub fn watch(pid: u32) {
             (code, since.elapsed())
         })
     };
+    // During an intentional installer handoff, wait briefly for the installed copy to take over
+    // so the Windows taskbar doesn't flash back in between.
+    if install_continue_active() {
+        let until = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < until && !running() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     // The next copy may be there already, or come at any time. It looks after the taskbar itself.
     let put_back = || {
         if !running() {
@@ -102,8 +111,23 @@ fn name() -> HSTRING {
     let id = util::data_dir().to_string_lossy().to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
     HSTRING::from(format!("Local\\SmoothShell-{id:016x}"))
 }
-fn running() -> bool {
+pub(crate) fn running() -> bool {
     unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name()).map(|m| CloseHandle(m)).is_ok() }
+}
+fn install_continue_file() -> PathBuf {
+    util::data_dir().join("install-continue")
+}
+/// Mark that the installed copy should play the liquid particle build and Welcome card directly on launch.
+pub(crate) fn mark_install_continue() {
+    let _ = std::fs::write(install_continue_file(), b"1");
+}
+pub(crate) fn install_continue_active() -> bool {
+    install_continue_file().metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d < Duration::from_secs(15))
+}
+pub(crate) fn take_install_continue() -> bool {
+    let active = install_continue_active();
+    let _ = std::fs::remove_file(install_continue_file());
+    active
 }
 /// `true` when this is the only instance using this data folder.
 pub fn alone() -> bool {

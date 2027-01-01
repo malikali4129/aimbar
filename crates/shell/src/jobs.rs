@@ -141,6 +141,10 @@ pub enum Msg {
     Loaded(Option<Box<Config>>),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
+    /// Active and disconnected Windows user sessions.
+    Sessions(Vec<os::util::session::UserSession>),
+    /// Outcome of attempting to switch to another user session.
+    UserSwitched(os::util::session::SwitchOutcome),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -352,6 +356,10 @@ pub fn apps(link: &Link, folders: bool) {
             link.send(Msg::Apps(v));
         }
     });
+}
+pub fn sessions(link: &Link) {
+    let link = link.clone();
+    thread("sessions", move || link.send(Msg::Sessions(os::util::session::sessions())));
 }
 pub fn drives(link: &Link) {
     let link = link.clone();

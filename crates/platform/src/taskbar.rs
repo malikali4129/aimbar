@@ -49,6 +49,7 @@ pub fn main_bar() -> isize {
 // ours, or end in a message that no program can open this.
 const RUN: usize = 401;
 const SHOW_DESKTOP: usize = 407;
+const MINIMIZE_ALL: usize = 419;
 
 fn command(bar: HWND, id: usize) -> bool {
     unsafe { PostMessageW(Some(bar), WM_COMMAND, WPARAM(id), LPARAM(0)).is_ok() }
@@ -56,6 +57,10 @@ fn command(bar: HWND, id: usize) -> bool {
 /// Hide all windows, or bring back those that were hidden. Explorer keeps track of them.
 pub fn toggle_desktop() -> bool {
     explorer_bars().first().is_some_and(|b| command(*b, SHOW_DESKTOP))
+}
+/// Minimize all open windows to reveal the desktop without toggling back.
+pub fn minimize_all() -> bool {
+    explorer_bars().first().is_some_and(|b| command(*b, MINIMIZE_ALL))
 }
 /// Close the Start menu of Windows. The same would open it, so only for when it is open.
 pub fn close_start() {

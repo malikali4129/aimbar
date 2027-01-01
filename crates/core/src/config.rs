@@ -228,6 +228,7 @@ pub enum Island {
     Wallpaper,
     Tray,
     Desktops,
+    Users,
     ShowDesktop,
 }
 
@@ -249,6 +250,7 @@ impl Island {
         Island::Wallpaper,
         Island::Tray,
         Island::Desktops,
+        Island::Users,
         Island::ShowDesktop,
     ];
     /// Those that measure the computer.
@@ -1193,7 +1195,7 @@ impl Default for Look {
             theme: Theme::Auto,
             glass: Glass::Live,
             tint: 0.62,
-            shadows: 100.0,
+            shadows: 5.0,
             corners: 100.0,
             border: Border::Normal,
             accent: String::new(),
@@ -1507,9 +1509,8 @@ impl Config {
             pins.repair();
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
-        for part in [&mut self.look.shadows, &mut self.look.corners] {
-            *part = if part.is_finite() { part.clamp(0.0, 100.0).round() } else { 100.0 };
-        }
+        self.look.shadows = if self.look.shadows.is_finite() { self.look.shadows.clamp(0.0, 100.0).round() } else { 5.0 };
+        self.look.corners = if self.look.corners.is_finite() { self.look.corners.clamp(0.0, 100.0).round() } else { 100.0 };
         self.look.genie_ms = self.look.genie_ms.clamp(Look::GENIE_MIN, Look::GENIE_MAX);
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
@@ -2019,9 +2020,9 @@ mod tests {
     fn values_are_clamped() {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
-        for (key, part) in [("shadows", (|l| l.shadows) as fn(&Look) -> f32), ("corners", |l| l.corners)] {
+        for (key, part, fallback) in [("shadows", (|l| l.shadows) as fn(&Look) -> f32, 5.0), ("corners", |l| l.corners, 100.0)] {
             let of = |v: &str| part(&Config::parse(&format!("[look]\n{key} = {v}")).look);
-            assert_eq!(["0", "35.4", "-3", "1000.0", "nan", "\"dark\""].map(of), [0.0, 35.0, 0.0, 100.0, 100.0, 100.0]);
+            assert_eq!(["0", "35.4", "-3", "1000.0", "nan", "\"dark\""].map(of), [0.0, 35.0, 0.0, 100.0, fallback, fallback]);
         }
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
     }

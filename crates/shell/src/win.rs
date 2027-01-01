@@ -75,6 +75,8 @@ pub enum Ev {
     Resumed,
     /// The screen went on or off, or the session was locked or unlocked.
     Visible(bool),
+    /// A user session signed in, signed out, connected, disconnected, locked, or unlocked.
+    Sessions,
     Power,
     /// Another power plan is in use.
     Plan,
@@ -364,11 +366,23 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
                 _ => push(Ev::Power),
             },
-            WM_WTSSESSION_CHANGE => match w.0 as u32 {
-                WTS_SESSION_LOCK => push(Ev::Visible(false)),
-                WTS_SESSION_UNLOCK => push(Ev::Visible(true)),
-                _ => {}
-            },
+            WM_WTSSESSION_CHANGE => {
+                let code = w.0 as u32;
+                let own = smooth_platform::util::session::current_id();
+                if l.0 as u32 == own {
+                    match code {
+                        WTS_SESSION_LOCK => push(Ev::Visible(false)),
+                        WTS_SESSION_UNLOCK => push(Ev::Visible(true)),
+                        _ => {}
+                    }
+                }
+                if matches!(
+                    code,
+                    WTS_SESSION_LOGON | WTS_SESSION_LOGOFF | WTS_CONSOLE_CONNECT | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_CONNECT | WTS_REMOTE_DISCONNECT | WTS_SESSION_LOCK | WTS_SESSION_UNLOCK
+                ) {
+                    push(Ev::Sessions);
+                }
+            }
             WM_QUERYENDSESSION => {
                 push(Ev::Ending);
                 return LRESULT(1);
@@ -497,7 +511,7 @@ pub fn host() -> Result<isize> {
         for what in [GUID_CONSOLE_DISPLAY_STATE, GUID_ACTIVE_POWERSCHEME, GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS, GUID_POWER_SAVING_STATUS, ENERGY_SAVER] {
             let _ = RegisterPowerSettingNotification(h.into(), &what, DEVICE_NOTIFY_WINDOW_HANDLE);
         }
-        let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
+        let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_ALL_SESSIONS);
         // Another instance may run without our rights, or with more, and Explorer always runs without those of an administrator.
         for m in IDS.get() {
             let _ = ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, None);

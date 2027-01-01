@@ -21,11 +21,11 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: windows-latest, file: aimbar.exe }
-          - { os: windows-11-arm, file: aimbar-arm64.exe }
+          - { os: windows-latest, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
     runs-on: ${{ matrix.os }}
     # Nobody waits for a version because the one for ARM64 did not work out.
-    continue-on-error: ${{ matrix.file != 'aimbar.exe' }}
+    continue-on-error: ${{ matrix.arch != 'x64' }}
     permissions:
       contents: read
     defaults:
@@ -49,14 +49,21 @@ jobs:
         run: test "$(target/release/aimbar.exe --version | tr -d '\r')" = "Aimbar ${TAG#v}"
       - name: It starts on a fresh Windows, without the Visual C++ runtime
         run: "! grep -aqi vcruntime140 target/release/aimbar.exe"
-      - run: mkdir out && cp target/release/aimbar.exe "out/$FILE" && cd out && sha256sum -t "$FILE" > "$FILE.sha256"
+      - run: |
+          v="${TAG#v}"
+          if [ "$ARCH" = "arm64" ]; then
+            FILE="aimbar-${v}-arm64.exe"
+          else
+            FILE="aimbar-${v}.exe"
+          fi
+          mkdir -p out && cp target/release/aimbar.exe "out/$FILE" && (cd out && sha256sum -t "$FILE" > "$FILE.sha256")
         env:
-          FILE: ${{ matrix.file }}
-      - if: matrix.file == 'aimbar.exe'
+          ARCH: ${{ matrix.arch }}
+      - if: matrix.arch == 'x64'
         run: cp notes.md out
       - uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.file }}
+          name: release-${{ matrix.arch }}
           path: out
           if-no-files-found: error
 

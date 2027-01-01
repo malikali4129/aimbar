@@ -627,8 +627,8 @@ impl Overlay {
     }
 
     /// Leave a thin line where the bar went, or take it away. The window stays with it.
-    fn trace(&mut self, st: &State, motion: Motion) -> Result<()> {
-        let (wanted, time) = (st.cfg.bar.line && !self.kept_off, motion.popover());
+    fn trace(&mut self, st: &State, motion: Motion, allow: bool) -> Result<()> {
+        let (wanted, time) = (allow && st.cfg.bar.line && !self.kept_off, motion.popover());
         if self.side == Side::Gone {
             if !wanted && !self.corner_hovered {
                 self.hide_at = self.hide_at.or((!self.out).then(|| Instant::now() + time));
@@ -798,7 +798,8 @@ impl Overlay {
         }
 
         self.unite(st, motion, held.map(|h| h.0))?;
-        self.trace(st, motion)?;
+        let install_prompt = matches!(shown.panel.as_ref().map(|p| &p.what), Some(What::Install(InstallStage::Ready | InstallStage::Spinning)));
+        self.trace(st, motion, !install_prompt)?;
         self.feel(st)?;
         if first {
             self.carry(st, motion, None, |i| self.side.shows(i).then_some(true));
@@ -1179,11 +1180,12 @@ impl Overlay {
     /// Take clicks exactly where there is glass.
     fn mask(&mut self, st: &State) {
         let k = self.scale;
+        let install_prompt = self.sheet.as_ref().map_or(self.side == Side::Panel, |s| matches!(s.what, What::Install(InstallStage::Ready | InstallStage::Spinning)));
         let mut v: Vec<_> = vec![];
         if self.covers {
             v.push((0, 0, self.m.w, self.m.h, 0));
         }
-        if self.side != Side::Here && !self.kept_off {
+        if !install_prompt && self.side != Side::Here && !self.kept_off {
             // A thread at the edge brings the bar back.
             let r = strip_rect(&Monitor { x: 0, y: 0, ..self.m.clone() }, self.edge, self.strip());
             v.push(match self.edge {
@@ -1195,7 +1197,7 @@ impl Overlay {
             let r = self.band_place(st, 0.0);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
         }
-        if st.cfg.bar.desktop_corner && !self.kept_off {
+        if !install_prompt && st.cfg.bar.desktop_corner && !self.kept_off {
             let r = px(self.desktop_corner(st), k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
         }
@@ -1580,6 +1582,22 @@ impl Overlay {
         self.panels.Children().and_then(|c| c.InsertAtTop(&v)).ok()?;
         self.shot_flight = Some(v);
         Some(time)
+    }
+    /// Stream glow particle ribbons from all 4 corners into the center over ~2s to build the Install Aimbar pill.
+    pub fn gather_install_pill(&mut self, st: &State, motion: Motion) -> Duration {
+        self.wake();
+        self.raise();
+        if motion.reduced {
+            return Duration::ZERO;
+        }
+        let r = layout::middle(self.ctx, views::welcome::INSTALL_READY);
+        let to = (r.cx() * self.scale, r.cy() * self.scale);
+        if let Ok((v, total)) = play::corner_gather(&self.gfx, (self.m.w as f32, self.m.h as f32), to, self.scale, st.pal.accent) {
+            if self.panels.Children().and_then(|c| c.InsertAtTop(&v)).is_ok() {
+                self.fading_drags.push((v, Instant::now() + total + Duration::from_millis(120)));
+            }
+        }
+        Duration::from_millis(1620)
     }
     /// Liquid-build the bar islands sequentially from the center orb, returning when the last pill finishes blooming.
     pub fn liquid_build_bar(&mut self, st: &State, motion: Motion) -> Duration {

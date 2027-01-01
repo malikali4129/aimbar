@@ -52,6 +52,7 @@ pub mod topic {
     pub const KEYBOARD: u32 = 1 << 28;
     /// Another second on the clock of the bar.
     pub const SECOND: u32 = 1 << 29;
+    pub const USERS: u32 = 1 << 31;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -96,6 +97,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Tray) | What::Widget(I::Tray) => TRAY | ICONS,
         What::Island(I::ShowDesktop) => 0,
         What::Island(I::Desktops) => APPS,
+        What::Island(I::Users) => USERS | ICONS,
         What::Island(I::Start) => ICONS,
         What::Island(I::Apps | I::Pinned) | What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory) => MEMORY,

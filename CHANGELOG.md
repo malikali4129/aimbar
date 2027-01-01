@@ -3,6 +3,20 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.9
+
+### New
+
+- **Creator Analytics pill & Full Dashboard:** new **Analytics** island (`Island::Analytics`) with a modern 3-column pill popup (creator name card + circular profile picture on the right, 5 platform chips across the width, and portrait Reels/Videos cards with bottom metric bars) plus a centered **Full Dashboard** window (`What::Analytics`) showing 4 KPI cards, connected channel cards, and a 4–5 column gallery.
+- **Dedicated Settings → Analytics tab:** separate settings section below Weather and accounts with background polling interval (`1 min`, `5 min`, `10 min`, `15 min`, `30 min`, `1 hour`, or `Manual`), custom **Display name** and **Name source** / **Profile picture (DP)** pickers (from YouTube, TikTok, Instagram, Facebook, or Windows), **Pill popup size**, **Full dashboard size**, **Popup / Dashboard opacity** sliders, and **Custom background** swatches.
+- **Multi-platform integrations:** live **YouTube Data API v3**, **TikTok Display API v2** (1-click Sandbox Desktop OAuth with hex SHA-256 PKCE and automatic token refresh), and **Meta Graph API** (both User tokens via `/me/accounts` and direct Page Access Tokens via `/me`, supporting Facebook Page videos/reels and linked Instagram Professional Reels + `views` insights).
+
+### Better
+
+- Cached channel profile pictures and post thumbnails locally for fast, zero-jitter rendering.
+- Clean human-readable API error formatting instead of raw JSON, and fallback video view sums on channel cards when aggregate counters are still zero.
+- Added `tiktok-setup.txt` and `aimbar-icon-1024.png` to `.gitignore` so local credentials stay private.
+
 ## 0.7.8
 
 ### New

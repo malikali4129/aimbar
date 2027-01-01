@@ -39,6 +39,7 @@ pub static WEATHER: Turn = Turn(AtomicU64::new(0));
 pub static TOWNS: Turn = Turn(AtomicU64::new(0));
 pub static CALENDARS: Turn = Turn(AtomicU64::new(0));
 pub static GITHUB: Turn = Turn(AtomicU64::new(0));
+pub static ANALYTICS: Turn = Turn(AtomicU64::new(0));
 pub static DOCUMENTS: Turn = Turn(AtomicU64::new(0));
 
 /// Everything that arrives from other threads. A number in front is the turn it belongs to.
@@ -145,6 +146,10 @@ pub enum Msg {
     Sessions(Vec<os::util::session::UserSession>),
     /// Outcome of attempting to switch to another user session.
     UserSwitched(os::util::session::SwitchOutcome),
+    /// Fetched Creator Analytics snapshot.
+    Analytics(u64, smooth_core::analytics::Snapshot),
+    /// Result of TikTok Sandbox Desktop OAuth flow.
+    TikTokConnected(Result<(), String>),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -360,6 +365,15 @@ pub fn apps(link: &Link, folders: bool) {
 pub fn sessions(link: &Link) {
     let link = link.clone();
     thread("sessions", move || link.send(Msg::Sessions(os::util::session::sessions())));
+}
+pub fn analytics(link: &Link, cfg: smooth_core::config::AnalyticsCfg) {
+    let turn = ANALYTICS.next();
+    let link = link.clone();
+    thread("analytics", move || link.send(Msg::Analytics(turn, crate::analytics::fetch_all(&cfg))));
+}
+pub fn connect_tiktok(link: &Link, key: String, secret: String) {
+    let link = link.clone();
+    thread("tiktok-oauth", move || link.send(Msg::TikTokConnected(crate::analytics::connect_tiktok(key, secret))));
 }
 pub fn drives(link: &Link) {
     let link = link.clone();

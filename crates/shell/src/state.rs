@@ -49,6 +49,8 @@ pub enum What {
     Quick(Quick),
     Widget(Island),
     Weather,
+    /// Full-size Creator Analytics dashboard window.
+    Analytics,
     /// The windows of one app.
     Windows(String),
     /// One of them, taken from there by the pointer.
@@ -152,12 +154,28 @@ pub enum Page {
     Keys,
     Ai,
     Feeds,
+    Analytics,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 14] =
-        [Page::General, Page::Look, Page::Bar, Page::Islands, Page::Apps, Page::Home, Page::Quick, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 15] = [
+        Page::General,
+        Page::Look,
+        Page::Bar,
+        Page::Islands,
+        Page::Apps,
+        Page::Home,
+        Page::Quick,
+        Page::Search,
+        Page::Alerts,
+        Page::Keys,
+        Page::Ai,
+        Page::Feeds,
+        Page::Analytics,
+        Page::Privacy,
+        Page::About,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -193,6 +211,13 @@ pub enum Field {
     Clips,
     /// The search in the settings.
     Find,
+    YoutubeKey,
+    YoutubeChannel,
+    TiktokKey,
+    TiktokSecret,
+    MetaToken,
+    MetaPageId,
+    AnalyticsName,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -206,6 +231,8 @@ pub enum Slide {
     Corners,
     GenieMs,
     CropOpacity,
+    AnalyticsOpacity,
+    DashboardOpacity,
     IconSize,
     Growth,
     Recent,
@@ -416,6 +443,10 @@ pub enum Act {
     RestartExplorer,
     ExpandUser(u32),
     SwitchUser(u32),
+    RefreshAnalytics,
+    AnalyticsTab(Option<smooth_core::analytics::Platform>),
+    ConnectTikTok,
+    DisconnectTikTok,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -754,6 +785,11 @@ pub struct State {
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
     pub github: Vec<(Date, u8, u32)>,
+    pub analytics: smooth_core::analytics::Snapshot,
+    pub analytics_tab: Option<smooth_core::analytics::Platform>,
+    pub analytics_busy: bool,
+    pub tiktok_connected: bool,
+    pub tiktok_connecting: bool,
     pub update: Update,
     /// A small picture of the desktop of each screen.
     pub desktops: std::collections::HashMap<isize, Rc<Bitmap>>,
@@ -961,6 +997,11 @@ impl State {
             accounts: vec![],
             found: Default::default(),
             github: vec![],
+            analytics: Default::default(),
+            analytics_tab: None,
+            analytics_busy: false,
+            tiktok_connected: false,
+            tiktok_connecting: false,
             update: Update::default(),
             desktops: Default::default(),
             desks: Default::default(),
@@ -1061,7 +1102,7 @@ impl State {
     }
     /// Whether dots stand for what is typed here.
     pub fn masked(&self, f: Field) -> bool {
-        f == Field::WifiPassword && !self.wifi_show
+        (f == Field::WifiPassword && !self.wifi_show) || matches!(f, Field::YoutubeKey | Field::TiktokSecret | Field::MetaToken)
     }
     /// The time at `secs` as the bar shows it.
     pub fn bar_clock(&self, secs: i64) -> String {

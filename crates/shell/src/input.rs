@@ -769,7 +769,7 @@ impl App {
             self.keep_open(h);
         }
         // Back from another window to one of ours that stayed open.
-        if slot == Slot::Sheet && matches!(self.panel(), Some(What::Settings(_) | What::Welcome(_) | What::Install(_))) && wins::foreground() != h {
+        if slot == Slot::Sheet && matches!(self.panel(), Some(What::Settings(_) | What::Analytics | What::Welcome(_) | What::Install(_))) && wins::foreground() != h {
             self.keep_open(h);
         }
         win::capture(Some(h));
@@ -1015,6 +1015,12 @@ impl App {
             Slide::CropOpacity => self.set(|c| {
                 let raw = Crop::OPACITY_MIN as f32 + (Crop::OPACITY_MAX - Crop::OPACITY_MIN) as f32 * v;
                 c.crop.opacity = ((raw / 5.0).round() * 5.0).clamp(Crop::OPACITY_MIN as f32, Crop::OPACITY_MAX as f32) as u8;
+            }),
+            Slide::AnalyticsOpacity => self.set(|c| {
+                c.analytics.popup_opacity = ((v * 20.0).round() * 5.0).clamp(0.0, 100.0) as u8;
+            }),
+            Slide::DashboardOpacity => self.set(|c| {
+                c.analytics.dashboard_opacity = ((v * 20.0).round() * 5.0).clamp(0.0, 100.0) as u8;
             }),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }

@@ -132,7 +132,7 @@ fn genie_panel(w: &What) -> bool {
 }
 
 pub fn in_the_middle(w: &What) -> bool {
-    matches!(w, What::Settings(_) | What::Welcome(_) | What::Install(_) | What::Switcher)
+    matches!(w, What::Settings(_) | What::Analytics | What::Welcome(_) | What::Install(_) | What::Switcher)
 }
 
 /// Room around the bar for its shadow, for magnified apps and for the light where the pointer calls it.

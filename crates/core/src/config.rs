@@ -224,6 +224,7 @@ pub enum Island {
     Network,
     Ai,
     Github,
+    Analytics,
     ScreenTime,
     Wallpaper,
     Tray,
@@ -246,6 +247,7 @@ impl Island {
         Island::Network,
         Island::Ai,
         Island::Github,
+        Island::Analytics,
         Island::ScreenTime,
         Island::Wallpaper,
         Island::Tray,
@@ -379,6 +381,7 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub analytics: AnalyticsCfg,
     pub tools: Tools,
     pub crop: Crop,
 }
@@ -1132,6 +1135,75 @@ pub struct Feeds {
     pub remember: usize,
 }
 
+choice!(
+    /// Which platform supplies the Creator Analytics profile picture (DP).
+    AnalyticsSource { Auto, YouTube, TikTok, Instagram, Facebook, Windows }
+);
+choice!(
+    /// Which source supplies the Creator Analytics header name.
+    AnalyticsNameSource { Auto, Custom, YouTube, TikTok, Instagram, Facebook, Windows }
+);
+choice!(
+    /// Size preset for the Analytics pill popup.
+    AnalyticsPopupSize { Small, Normal, Large }
+);
+choice!(
+    /// Size preset for the full Creator Analytics dashboard window.
+    AnalyticsDashSize { Compact, Normal, Wide, Full }
+);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnalyticsCfg {
+    pub youtube_key: String,
+    pub youtube_channel: String,
+    pub tiktok_client_key: String,
+    pub tiktok_client_secret: String,
+    pub meta_token: String,
+    pub meta_page_id: String,
+    /// Background polling interval in minutes (`0` = manual refresh only).
+    pub poll_minutes: u32,
+    pub display_name: String,
+    pub name_source: AnalyticsNameSource,
+    pub dp_source: AnalyticsSource,
+    pub popup_size: AnalyticsPopupSize,
+    pub dashboard_size: AnalyticsDashSize,
+    /// Hex color like `"#0B0F1A"`, or empty string for default glass.
+    pub bg_color: String,
+    pub popup_opacity: u8,
+    pub dashboard_opacity: u8,
+}
+
+impl Default for AnalyticsCfg {
+    fn default() -> Self {
+        Self {
+            youtube_key: String::new(),
+            youtube_channel: String::new(),
+            tiktok_client_key: String::new(),
+            tiktok_client_secret: String::new(),
+            meta_token: String::new(),
+            meta_page_id: String::new(),
+            poll_minutes: 10,
+            display_name: String::new(),
+            name_source: AnalyticsNameSource::Auto,
+            dp_source: AnalyticsSource::Auto,
+            popup_size: AnalyticsPopupSize::Normal,
+            dashboard_size: AnalyticsDashSize::Normal,
+            bg_color: String::new(),
+            popup_opacity: 85,
+            dashboard_opacity: 92,
+        }
+    }
+}
+
+impl AnalyticsCfg {
+    pub fn any_configured(&self) -> bool {
+        (!self.youtube_key.trim().is_empty() && !self.youtube_channel.trim().is_empty())
+            || (!self.tiktok_client_key.trim().is_empty() && !self.tiktok_client_secret.trim().is_empty())
+            || !self.meta_token.trim().is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ai {
@@ -1469,6 +1541,7 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            analytics: section(&t, "analytics"),
             tools: section(&t, "tools"),
             crop: section(&t, "crop"),
         };
@@ -1521,6 +1594,11 @@ impl Config {
         self.home.remind_minutes = self.home.remind_minutes.clamp(0, 24 * 60);
         self.home.timers = self.home.timers.map(|m| m.clamp(1, 180));
         self.feeds.remember = self.feeds.remember.clamp(10, 1000);
+        self.analytics.popup_opacity = self.analytics.popup_opacity.clamp(0, 100);
+        self.analytics.dashboard_opacity = self.analytics.dashboard_opacity.clamp(0, 100);
+        if !self.analytics.bg_color.is_empty() && Color::parse(&self.analytics.bg_color).is_none() {
+            self.analytics.bg_color.clear();
+        }
     }
     /// The settings after somebody else changed the file. `None` while it is not whole: an editor may be halfway through, and a slip
     /// must not throw away what is in use.

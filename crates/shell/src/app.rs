@@ -127,6 +127,7 @@ pub enum Tick {
     Weather,
     Calendars,
     Github,
+    Analytics,
     Limits,
     Agents,
     /// Has somebody else changed the settings file?
@@ -625,16 +626,20 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
+        if !run.hands_off {
+            a.st.analytics = crate::analytics::load_cache();
+            a.st.tiktok_connected = crate::analytics::has_tiktok_tokens();
+        }
         if a.run.install_continue {
             let after_build = now + Duration::from_millis(3000);
             for t in [Tick::Minute, Tick::Look] {
                 a.at(t, now);
             }
-            for t in [Tick::Apps, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents] {
+            for t in [Tick::Apps, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Analytics, Tick::Limits, Tick::Agents] {
                 a.at(t, after_build);
             }
         } else {
-            for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+            for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Analytics, Tick::Limits, Tick::Agents, Tick::Look] {
                 a.at(t, now);
             }
         }
@@ -1206,6 +1211,17 @@ impl App {
                     self.after(Tick::Github, minutes * 60_000);
                 }
             }
+            Tick::Analytics => {
+                if !self.run.hands_off && (self.st.cfg.analytics.any_configured() || self.st.tiktok_connected) {
+                    self.st.analytics_busy = true;
+                    self.dirty |= topic::ANALYTICS;
+                    jobs::analytics(&self.link, self.st.cfg.analytics.clone());
+                    let mins = self.st.cfg.analytics.poll_minutes;
+                    if mins > 0 {
+                        self.after(Tick::Analytics, mins as u64 * 60_000);
+                    }
+                }
+            }
             Tick::Limits => {
                 let by = match self.panel() {
                     Some(What::Widget(Island::Ai) | What::Settings(Page::Ai)) => Audience::Panel,
@@ -1347,7 +1363,7 @@ impl App {
             Ev::Resumed => {
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
-                for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
+                for t in [Tick::Weather, Tick::Calendars, Tick::Github, Tick::Analytics] {
                     self.later(t, 8000);
                 }
                 let _ = self.to.net.send(net::Cmd::Refresh);
@@ -2095,6 +2111,25 @@ impl App {
                     self.say("Switch users", &err);
                 }
                 self.refresh_sessions();
+            }
+            Msg::Analytics(turn, _) if !jobs::ANALYTICS.counts(turn) => {}
+            Msg::Analytics(_, snap) => {
+                self.st.analytics_busy = false;
+                self.st.analytics = snap;
+                self.st.tiktok_connected = crate::analytics::has_tiktok_tokens();
+                self.dirty |= topic::ANALYTICS;
+            }
+            Msg::TikTokConnected(res) => {
+                self.st.tiktok_connecting = false;
+                self.st.tiktok_connected = crate::analytics::has_tiktok_tokens();
+                self.dirty |= topic::ANALYTICS | topic::VIEW;
+                match res {
+                    Ok(()) => {
+                        self.say("TikTok connected", "Refreshing analytics…");
+                        self.later(Tick::Analytics, 0);
+                    }
+                    Err(e) => self.say("TikTok connection failed", &e),
+                }
             }
         }
     }
@@ -3041,7 +3076,19 @@ impl App {
             What::Settings(_) => {
                 self.st.drafts.remove(&Field::Find);
                 let c = &self.st.cfg;
-                for (f, t) in [(Field::Name, &c.general.name), (Field::Words, &c.pill.words), (Field::Engine, &c.search.own), (Field::Github, &c.feeds.github)] {
+                for (f, t) in [
+                    (Field::Name, &c.general.name),
+                    (Field::Words, &c.pill.words),
+                    (Field::Engine, &c.search.own),
+                    (Field::Github, &c.feeds.github),
+                    (Field::YoutubeKey, &c.analytics.youtube_key),
+                    (Field::YoutubeChannel, &c.analytics.youtube_channel),
+                    (Field::TiktokKey, &c.analytics.tiktok_client_key),
+                    (Field::TiktokSecret, &c.analytics.tiktok_client_secret),
+                    (Field::MetaToken, &c.analytics.meta_token),
+                    (Field::MetaPageId, &c.analytics.meta_page_id),
+                    (Field::AnalyticsName, &c.analytics.display_name),
+                ] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
@@ -3905,6 +3952,20 @@ impl App {
             self.st.github.clear();
             jobs::GITHUB.next();
             self.later(Tick::Github, 0);
+        }
+        if was.analytics.youtube_key != now.analytics.youtube_key
+            || was.analytics.youtube_channel != now.analytics.youtube_channel
+            || was.analytics.tiktok_client_key != now.analytics.tiktok_client_key
+            || was.analytics.tiktok_client_secret != now.analytics.tiktok_client_secret
+            || was.analytics.meta_token != now.analytics.meta_token
+            || was.analytics.meta_page_id != now.analytics.meta_page_id
+            || was.analytics.poll_minutes != now.analytics.poll_minutes
+        {
+            jobs::ANALYTICS.next();
+            self.cancel(Tick::Analytics);
+            if now.analytics.poll_minutes > 0 || was.analytics.poll_minutes == now.analytics.poll_minutes {
+                self.later(Tick::Analytics, 0);
+            }
         }
         if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps || was.bar.always_show != now.bar.always_show || was.bar.recent != now.bar.recent {
             self.windows();

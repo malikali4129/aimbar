@@ -150,7 +150,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
             Island::ShowDesktop => Some(s.label.clone()),
             // What was left out, and which number it is.
             i if i.meter() && (upright || st.cfg.bar.meters != Meters::Full) => Some(format!("{} · {}", s.label, s.detail)),
-            Island::ScreenTime | Island::Github if upright => Some([s.label.as_str(), &s.detail].join(" · ").trim_end_matches(" · ").into()),
+            Island::ScreenTime | Island::Github | Island::Analytics if upright => Some([s.label.as_str(), &s.detail].join(" · ").trim_end_matches(" · ").into()),
             Island::Pill if st.pill(ctx.monitor) != Pill::Idle => None,
             Island::Pill if st.cfg.pill.at_rest == AtRest::Dot => Some(s.label.clone()),
             Island::Pill if upright => Some(s.detail.clone()),
@@ -225,6 +225,16 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
             all.join(comma())
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Analytics => st
+            .analytics
+            .channels
+            .iter()
+            .map(|ch| {
+                let v = if ch.total_views > 0 { ch.total_views } else { ch.recent.iter().map(|p| p.views).sum() };
+                format!("{} {}", ch.platform.name(), smooth_core::analytics::compact(v))
+            })
+            .collect::<Vec<_>>()
+            .join(" · "),
         Island::Pill if st.pill(monitor) == Pill::Idle => match &st.weather {
             Some(w) if st.cfg.pill.at_rest == AtRest::Weather => degrees(st, w.temp) + comma() + super::widgets::sky_name(w.sky),
             _ => resting(st),
@@ -257,6 +267,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::Network => w("Network"),
         Island::Ai => w("AI limits"),
         Island::Github => w("GitHub"),
+        Island::Analytics => Some(("Analytics".into(), Act::Toggle(What::Widget(Island::Analytics)))),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
@@ -1023,6 +1034,42 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             for (i, level) in week.into_iter().enumerate() {
                 f.add(10.0, |ui, r| ui.p.fill(r.center(10.0, 10.0), 3.0, level_color(&c, level)));
                 f.gap(if i < 6 { 3.0 } else { 0.0 });
+            }
+        }
+        Island::Analytics if f.down => {
+            let views = st.analytics.total_views(None);
+            f.gap(3.0);
+            f.icon(g::SPEED, 14.0, c.accent);
+            f.gap(2.0);
+            let txt = if st.analytics.channels.is_empty() { "–".into() } else { smooth_core::analytics::compact(views) };
+            f.text(&txt, 12.0, 600, c.text);
+            f.gap(3.0);
+        }
+        Island::Analytics => {
+            if st.analytics.channels.is_empty() {
+                f.icon(g::SPEED, 14.0, c.accent);
+                f.gap(7.0);
+                f.text("Analytics", 13.0, 500, c.dim);
+            } else {
+                for (idx, ch) in st.analytics.channels.iter().enumerate() {
+                    if idx > 0 {
+                        f.gap(3.0);
+                    }
+                    let dot = smooth_core::color::rgb(ch.platform.color());
+                    f.add(7.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.2, dot));
+                }
+                f.gap(8.0);
+                let views = smooth_core::analytics::compact(st.analytics.total_views(None));
+                f.text(&views, 13.0, 600, c.text);
+                f.gap(4.0);
+                f.text("views", 12.0, 400, c.dim);
+                let followers = st.analytics.total_followers(None);
+                if followers > 0 {
+                    f.gap(6.0);
+                    f.text("·", 12.0, 400, c.faint);
+                    f.gap(6.0);
+                    f.text(&smooth_core::analytics::compact(followers), 12.5, 600, c.dim);
+                }
             }
         }
         // Only the app used most, and the hours above the minutes.
@@ -2111,5 +2158,32 @@ mod tests {
         let upright = size(&st, &sh, ctx, Island::Users);
         assert_eq!(upright.0, H);
         assert!(upright.1 > 60.0);
+    }
+    #[test]
+    fn the_analytics_island_shows_counts_and_fits_upright() {
+        use super::*;
+        use smooth_core::analytics::{ChannelStats, Platform, PostPerf};
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let ctx = Ctx { apps: 4, monitor: 0, w: 1920.0, h: 1080.0 };
+        let mut st = State::new(Default::default(), plain());
+        let empty = size(&st, &sh, ctx, Island::Analytics).0;
+        st.analytics.channels = vec![ChannelStats {
+            platform: Platform::YouTube,
+            handle: "@aimbar".into(),
+            url: "https://youtube.com".into(),
+            avatar: None,
+            avatar_file: None,
+            followers: 1200,
+            total_views: 45_000,
+            total_likes: 0,
+            video_count: 10,
+            recent: vec![PostPerf { views: 5000, ..Default::default() }],
+            error: None,
+            updated_at: 0,
+        }];
+        let filled = size(&st, &sh, ctx, Island::Analytics).0;
+        assert!(filled > 40.0 && empty > 40.0);
+        st.cfg.bar.edge = Edge::Left;
+        assert_eq!(size(&st, &sh, ctx, Island::Analytics).0, H);
     }
 }

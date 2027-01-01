@@ -44,6 +44,14 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) }).min(max)),
             Island::Github => (400.0, 260.0),
+            Island::Analytics => {
+                let (w, h): (f32, f32) = match st.cfg.analytics.popup_size {
+                    smooth_core::config::AnalyticsPopupSize::Small => (460.0, 520.0),
+                    smooth_core::config::AnalyticsPopupSize::Normal => (560.0, 610.0),
+                    smooth_core::config::AnalyticsPopupSize::Large => (660.0, 700.0),
+                };
+                (w.min(ctx.w - 32.0), h.min(max))
+            }
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Tray => super::quick::tray_size(st, ctx),
@@ -160,6 +168,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         Island::Ai => limits(ui, a),
         Island::Github => github(ui, a),
+        Island::Analytics => analytics_panel(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
             title(ui, &mut a, tr("Wallpaper"), "");
@@ -578,6 +587,371 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     }
 }
 
+pub fn analytics_dashboard_size(st: &State, ctx: Ctx) -> (f32, f32) {
+    use smooth_core::config::AnalyticsDashSize;
+    let (w, h) = match st.cfg.analytics.dashboard_size {
+        AnalyticsDashSize::Compact => (820.0, 600.0),
+        AnalyticsDashSize::Normal => (980.0, 680.0),
+        AnalyticsDashSize::Wide => (1160.0, 760.0),
+        AnalyticsDashSize::Full => ((ctx.w * 0.92).round(), (ctx.h * 0.86).round()),
+    };
+    (w.min(ctx.w - 32.0), h.min(ctx.h - 90.0))
+}
+
+fn analytics_backdrop(ui: &mut Ui, opacity_pct: u8, radius: f32) {
+    let a = ui.p.area();
+    let op = (opacity_pct as f32 / 100.0).clamp(0.0, 1.0);
+    if let Some(col) = smooth_core::color::Color::parse(&ui.st.cfg.analytics.bg_color) {
+        ui.p.fill(a, radius, col.alpha(op));
+        // Subtle top glow sheen for depth
+        ui.p.fill(rect(a.x + 1.0, a.y + 1.0, (a.w - 2.0).max(0.0), (a.h * 0.35).min(180.0)), radius, ui.c.accent.alpha(0.06 * op));
+    } else if op > 0.01 {
+        ui.p.fill(a, radius, ui.c.solid.alpha(op * 0.55));
+    }
+}
+
+fn analytics_creator_name(st: &State) -> String {
+    use smooth_core::analytics::Platform;
+    use smooth_core::config::AnalyticsNameSource as N;
+    let handle_of = |p: Platform| st.analytics.channels.iter().find(|ch| ch.platform == p && !ch.handle.trim().is_empty()).map(|ch| ch.handle.clone());
+    let chosen = match st.cfg.analytics.name_source {
+        N::Custom => Some(st.cfg.analytics.display_name.trim().to_string()).filter(|s| !s.is_empty()),
+        N::YouTube => handle_of(Platform::YouTube),
+        N::TikTok => handle_of(Platform::TikTok),
+        N::Instagram => handle_of(Platform::Instagram),
+        N::Facebook => handle_of(Platform::Facebook),
+        N::Windows => Some(st.user.trim().to_string()).filter(|s| !s.is_empty()),
+        N::Auto => Some(st.cfg.analytics.display_name.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| Some(st.cfg.general.name.trim().to_string()).filter(|s| !s.is_empty()))
+            .or_else(|| Some(st.user.trim().to_string()).filter(|s| !s.is_empty()))
+            .or_else(|| st.analytics.channels.first().map(|ch| ch.handle.clone())),
+    };
+    chosen.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "Creator".into())
+}
+
+fn analytics_creator_dp(st: &State) -> Option<std::rc::Rc<smooth_compose::Bitmap>> {
+    use smooth_core::analytics::Platform;
+    use smooth_core::config::AnalyticsSource as S;
+    let dp_of = |p: Platform| st.analytics.channels.iter().find(|ch| ch.platform == p).and_then(|ch| ch.avatar_file.as_deref()).and_then(|path| st.icon(&format!("{}{path}", crate::icons::FACE)));
+    let win_dp = || st.user_picture.as_deref().and_then(|path| st.icon(&format!("{}{path}", crate::icons::FACE)));
+    match st.cfg.analytics.dp_source {
+        S::Auto => dp_of(Platform::Instagram).or_else(|| dp_of(Platform::TikTok)).or_else(|| dp_of(Platform::YouTube)).or_else(|| dp_of(Platform::Facebook)).or_else(win_dp),
+        S::YouTube => dp_of(Platform::YouTube).or_else(win_dp),
+        S::TikTok => dp_of(Platform::TikTok).or_else(win_dp),
+        S::Instagram => dp_of(Platform::Instagram).or_else(win_dp),
+        S::Facebook => dp_of(Platform::Facebook).or_else(win_dp),
+        S::Windows => win_dp(),
+    }
+}
+
+fn draw_creator_dp(ui: &mut Ui, r: Rect, name: &str) {
+    let c = ui.c;
+    let rad = r.w.min(r.h) / 2.0;
+    ui.p.circle(r.cx(), r.cy(), rad, c.accent.alpha(0.3));
+    let inner = r.inset(2.5, 2.5);
+    let inner_rad = inner.w.min(inner.h) / 2.0;
+    match analytics_creator_dp(ui.st) {
+        Some(b) => ui.p.image(&b, inner, inner_rad, 1.0),
+        None => {
+            ui.p.fill(inner, inner_rad, c.accent);
+            let ch: String = name.chars().next().unwrap_or('C').to_uppercase().collect();
+            ui.center(&ch, inner, (inner.h * 0.42).round(), 700, c.on_accent);
+        }
+    }
+    ui.p.stroke(r.inset(1.0, 1.0), rad, 1.8, c.accent.alpha(0.85));
+}
+
+fn draw_platform_chips(ui: &mut Ui, row: Rect, filter: Option<smooth_core::analytics::Platform>) {
+    use smooth_core::analytics::Platform;
+    let (st, c) = (ui.st, ui.c);
+    let items: [(Option<Platform>, &str, smooth_core::color::Color); 5] = [
+        (None, "All", c.accent),
+        (Some(Platform::YouTube), "YouTube", smooth_core::color::rgb(Platform::YouTube.color())),
+        (Some(Platform::TikTok), "TikTok", smooth_core::color::rgb(Platform::TikTok.color())),
+        (Some(Platform::Instagram), "Instagram", smooth_core::color::rgb(Platform::Instagram.color())),
+        (Some(Platform::Facebook), "Facebook", smooth_core::color::rgb(Platform::Facebook.color())),
+    ];
+    for (r, (opt, label, col)) in row.columns(5, 6.0).into_iter().zip(items) {
+        let on = filter == opt;
+        let has_data = opt.is_none() || st.analytics.channels.iter().any(|ch| ch.platform == opt.unwrap());
+        let bg = if on { col.alpha(0.24) } else { c.card };
+        ui.p.fill(r, 12.0, bg);
+        if on {
+            ui.p.stroke(r.inset(0.5, 0.5), 12.0, 1.1, col.alpha(0.8));
+        }
+        let text_col = if on {
+            c.text
+        } else if has_data {
+            c.dim
+        } else {
+            c.faint
+        };
+        ui.center(label, r, 11.5, if on { 600 } else { 400 }, text_col);
+        ui.spot(r, label, 12.0, Act::AnalyticsTab(opt)).role = Role::Radio(on);
+    }
+}
+
+fn draw_reel_card(ui: &mut Ui, r: Rect, post: &smooth_core::analytics::PostPerf) {
+    use smooth_core::analytics::compact;
+    let (st, c) = (ui.st, ui.c);
+    let pcol = smooth_core::color::rgb(post.platform.color());
+    let metric_h = 26.0;
+    let card_r = rect(r.x, r.y, r.w, (r.h - metric_h - 4.0).max(60.0));
+    let bar_r = rect(r.x + 6.0, card_r.bottom() + 4.0, (r.w - 12.0).max(20.0), metric_h - 4.0);
+
+    ui.card(card_r);
+    let thumb_h = (card_r.h * 0.64).round();
+    let thumb_r = rect(card_r.x + 6.0, card_r.y + 6.0, (card_r.w - 12.0).max(10.0), thumb_h);
+    match post.thumb_file.as_ref().and_then(|p| st.icon(&format!("wall:{p}"))) {
+        Some(b) => ui.p.image(&b, thumb_r, 10.0, 1.0),
+        None => {
+            ui.p.fill(thumb_r, 10.0, pcol.alpha(0.18));
+            ui.center(post.platform.short(), thumb_r, 16.0, 700, pcol);
+        }
+    }
+    // Floating platform badge top-left
+    let badge = rect(thumb_r.x + 6.0, thumb_r.y + 6.0, 28.0, 17.0);
+    ui.p.fill(badge, 6.0, smooth_core::color::rgb(0x0B0F1A).alpha(0.78));
+    ui.center(post.platform.short(), badge, 9.5, 700, pcol);
+    // Floating date top-right
+    if post.published.len() >= 10 {
+        let short_d = &post.published[5..10];
+        let dw = 38.0;
+        let dr = rect(thumb_r.right() - dw - 6.0, thumb_r.y + 6.0, dw, 17.0);
+        ui.p.fill(dr, 6.0, smooth_core::color::rgb(0x0B0F1A).alpha(0.72));
+        ui.center(short_d, dr, 9.5, 600, smooth_core::color::rgb(0xE6EDF7));
+    }
+    let text_r = rect(card_r.x + 8.0, thumb_r.bottom() + 6.0, (card_r.w - 16.0).max(10.0), (card_r.bottom() - thumb_r.bottom() - 10.0).max(14.0));
+    ui.text(&post.title, text_r, 11.5, 600, c.text);
+
+    // Bottom metric pill bar (matches wireframe sketch)
+    ui.p.fill(bar_r, 11.0, c.card);
+    ui.p.stroke(bar_r.inset(0.5, 0.5), 11.0, 0.8, pcol.alpha(0.45));
+    let mut metrics = format!("{} · ♥ {}", compact(post.views), compact(post.likes));
+    if post.comments > 0 && bar_r.w >= 130.0 {
+        metrics = format!("{metrics} · {}", compact(post.comments));
+    }
+    ui.center(&metrics, bar_r, 11.0, 600, c.text);
+
+    ui.spot(r, &post.title, 14.0, Act::Url(post.url.clone()));
+}
+
+fn analytics_panel(ui: &mut Ui, mut a: Rect) {
+    use smooth_core::analytics::compact;
+    let (st, c) = (ui.st, ui.c);
+    let radius = super::radius(st, &What::Widget(Island::Analytics), (ui.p.size.0, ui.p.size.1));
+    analytics_backdrop(ui, st.cfg.analytics.popup_opacity, radius);
+
+    let name = analytics_creator_name(st);
+    let filter = st.analytics_tab;
+    let views = st.analytics.total_views(filter);
+    let followers = st.analytics.total_followers(filter);
+    let likes = st.analytics.total_likes(filter);
+
+    // Hero Header matching wireframe: wide name card on left + big circular DP on right
+    let mut hero = a.cut_top(74.0);
+    a.cut_top(10.0);
+    let dp_r = hero.cut_right(70.0).center(68.0, 68.0);
+    draw_creator_dp(ui, dp_r, &name);
+    ui.spot(dp_r, "Profile picture settings", 34.0, Act::Open(What::Settings(Page::Analytics)));
+
+    hero.cut_right(10.0);
+    ui.card(hero);
+    let mut h_in = hero.inset(14.0, 10.0);
+    let mut top = h_in.cut_top(28.0);
+    let gear = top.cut_right(26.0).center(26.0, 26.0);
+    let refresh = top.cut_right(28.0).center(26.0, 26.0);
+    let expand = top.cut_right(28.0).center(26.0, 26.0);
+    ui.icon_button(expand, g::WINDOW, "Open full dashboard", Act::Open(What::Analytics));
+    ui.icon_button(refresh, g::REFRESH, "Refresh", Act::RefreshAnalytics);
+    ui.icon_button(gear, g::SETTINGS, "Analytics settings", Act::Open(What::Settings(Page::Analytics)));
+    ui.text(&name, top, 17.5, 700, c.text);
+
+    let sub_line = if st.analytics_busy {
+        "Refreshing latest stats…".to_string()
+    } else if st.analytics.channels.is_empty() {
+        "Connect accounts in Analytics settings".to_string()
+    } else {
+        format!("{} views · {} followers · {} likes", compact(views), compact(followers), compact(likes))
+    };
+    let dot_col = if st.analytics_busy {
+        c.warn
+    } else if !st.analytics.channels.is_empty() {
+        c.good
+    } else {
+        c.faint
+    };
+    let dot_r = h_in.cut_left(10.0);
+    ui.p.circle(dot_r.x + 3.0, dot_r.cy() + 1.0, 3.0, dot_col);
+    ui.text(&sub_line, h_in, 12.0, 500, c.dim);
+
+    // 5 Platform Chips Row (All, YouTube, TikTok, Instagram, Facebook)
+    let chips_row = a.cut_top(30.0);
+    a.cut_top(12.0);
+    draw_platform_chips(ui, chips_row, filter);
+
+    if st.analytics.channels.is_empty() && !st.cfg.analytics.any_configured() && !st.tiktok_connected {
+        let foot = a.cut_bottom(36.0);
+        ui.empty(a, g::SPEED, "No analytics connected yet", "Add YouTube, TikTok, Instagram or Facebook in Settings");
+        ui.button(foot, None, "Open Analytics Settings", Kind::Primary, Act::Open(What::Settings(Page::Analytics)));
+        return;
+    }
+
+    ui.out.body = Some((a, analytics_body_height(st, filter)));
+}
+
+fn analytics_body_height(st: &State, filter: Option<smooth_core::analytics::Platform>) -> f32 {
+    let errs = st.analytics.channels.iter().filter(|ch| filter.is_none_or(|p| ch.platform == p) && ch.error.is_some()).count();
+    let posts = st.analytics.latest_posts(filter).len();
+    let rows = posts.max(1).div_ceil(3);
+    errs as f32 * 38.0 + rows as f32 * 194.0 + 8.0
+}
+
+fn analytics_body(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area();
+    let filter = st.analytics_tab;
+
+    for ch in st.analytics.channels.iter().filter(|ch| filter.is_none_or(|p| ch.platform == p) && ch.error.is_some()) {
+        let r = a.cut_top(34.0).inset(0.0, 2.0);
+        ui.card(r);
+        let msg = format!("{}: {}", ch.platform.short(), ch.error.as_deref().unwrap_or(""));
+        ui.text(&msg, r.inset(12.0, 0.0), 11.5, 500, c.warn);
+        ui.spot(r, "Open Analytics Settings", 10.0, Act::Open(What::Settings(Page::Analytics)));
+        a.cut_top(4.0);
+    }
+
+    let posts = st.analytics.latest_posts(filter);
+    if posts.is_empty() {
+        ui.empty(rect(a.x, a.y + 20.0, a.w, 120.0), g::SPEED, "No recent posts yet", "Refresh or check your connected accounts in Settings");
+        return;
+    }
+
+    for row in posts.chunks(3) {
+        let line = a.cut_top(194.0);
+        for (col_r, post) in line.columns(3, 10.0).into_iter().zip(row.iter()) {
+            draw_reel_card(ui, rect(col_r.x, col_r.y, col_r.w, col_r.h - 10.0), post);
+        }
+    }
+}
+
+pub fn draw_analytics_dashboard(ui: &mut Ui) {
+    use smooth_core::analytics::compact;
+    let (st, c) = (ui.st, ui.c);
+    let radius = super::radius(st, &What::Analytics, (ui.p.size.0, ui.p.size.1));
+    analytics_backdrop(ui, st.cfg.analytics.dashboard_opacity, radius);
+
+    let mut a = ui.p.area().inset(22.0, 20.0);
+    let name = analytics_creator_name(st);
+    let filter = st.analytics_tab;
+    let views = st.analytics.total_views(filter);
+    let followers = st.analytics.total_followers(filter);
+    let likes = st.analytics.total_likes(filter);
+    let latest_views = st.analytics.latest_posts(filter).first().map(|p| p.views);
+
+    // Header
+    let mut head = a.cut_top(76.0);
+    a.cut_top(14.0);
+    let close = head.cut_right(34.0).center(32.0, 32.0);
+    let gear = head.cut_right(36.0).center(32.0, 32.0);
+    let refresh = head.cut_right(36.0).center(32.0, 32.0);
+    let dp_r = head.cut_right(76.0).center(68.0, 68.0);
+    draw_creator_dp(ui, dp_r, &name);
+    ui.spot(dp_r, "Profile picture settings", 34.0, Act::Open(What::Settings(Page::Analytics)));
+    ui.icon_button(refresh, g::REFRESH, "Refresh", Act::RefreshAnalytics);
+    ui.icon_button(gear, g::SETTINGS, "Analytics settings", Act::Open(What::Settings(Page::Analytics)));
+    ui.icon_button(close, g::CLOSE, "Close", Act::Close);
+
+    ui.text(&name, rect(head.x, head.y + 8.0, head.w, 32.0), 24.0, 700, c.text);
+    let sub = if st.analytics_busy { "Creator Analytics Dashboard · Refreshing…" } else { "Creator Analytics Dashboard" };
+    ui.text(sub, rect(head.x, head.y + 42.0, head.w, 20.0), 13.0, 400, c.dim);
+
+    // 4 KPI Cards
+    let kpi_row = a.cut_top(70.0);
+    a.cut_top(12.0);
+    let kpis = [
+        ("Total Views", compact(views), c.accent),
+        ("Followers", compact(followers), c.text),
+        ("Total Likes", compact(likes), c.text),
+        ("Latest Post", latest_views.map_or("–".into(), compact), c.good),
+    ];
+    for (r, (label, val, col)) in kpi_row.columns(4, 10.0).into_iter().zip(kpis) {
+        ui.card(r);
+        ui.text(&val, rect(r.x + 16.0, r.y + 11.0, r.w - 24.0, 28.0), 22.0, 700, col);
+        ui.text(label, rect(r.x + 16.0, r.y + 41.0, r.w - 24.0, 16.0), 12.0, 400, c.dim);
+    }
+
+    // Platform filter bar
+    let chips_row = a.cut_top(32.0);
+    a.cut_top(14.0);
+    draw_platform_chips(ui, chips_row, filter);
+
+    let cols = match st.cfg.analytics.dashboard_size {
+        smooth_core::config::AnalyticsDashSize::Wide | smooth_core::config::AnalyticsDashSize::Full => 5,
+        _ => 4,
+    };
+    let ch_h = if st.analytics.channels.is_empty() { 0.0 } else { 84.0 };
+    let posts_rows = st.analytics.latest_posts(filter).len().max(1).div_ceil(cols);
+    ui.out.body = Some((a, ch_h + 28.0 + posts_rows as f32 * 204.0 + 12.0));
+}
+
+pub fn analytics_dashboard_body(ui: &mut Ui) {
+    use smooth_core::analytics::compact;
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area();
+    let filter = st.analytics_tab;
+
+    if !st.analytics.channels.is_empty() {
+        let ch_list: Vec<_> = st.analytics.channels.iter().filter(|ch| filter.is_none_or(|p| ch.platform == p)).collect();
+        if !ch_list.is_empty() {
+            let row = a.cut_top(74.0);
+            a.cut_top(10.0);
+            let cols = ch_list.len().clamp(1, 4);
+            for (r, ch) in row.columns(cols, 10.0).into_iter().zip(ch_list) {
+                ui.card(r);
+                let pcol = smooth_core::color::rgb(ch.platform.color());
+                let av = rect(r.x + 12.0, r.cy() - 19.0, 38.0, 38.0);
+                match ch.avatar_file.as_ref().and_then(|p| st.icon(&format!("{}{p}", crate::icons::FACE))) {
+                    Some(b) => ui.p.image(&b, av, 19.0, 1.0),
+                    None => {
+                        ui.p.fill(av, 19.0, pcol.alpha(0.2));
+                        ui.center(ch.platform.short(), av, 12.0, 700, pcol);
+                    }
+                }
+                let q = rect(av.right() + 10.0, r.y + 12.0, (r.right() - av.right() - 20.0).max(0.0), r.h - 24.0);
+                ui.text(&ch.handle, rect(q.x, q.y, q.w, 20.0), 13.5, 600, c.text);
+                let line = if let Some(err) = &ch.error {
+                    err.clone()
+                } else {
+                    let ch_views = if ch.total_views > 0 { ch.total_views } else { ch.recent.iter().map(|p| p.views).sum() };
+                    format!("{} followers · {} views", compact(ch.followers), compact(ch_views))
+                };
+                ui.text(&line, rect(q.x, q.y + 22.0, q.w, 18.0), 11.5, 400, if ch.error.is_some() { c.warn } else { c.dim });
+                ui.spot(r, &ch.handle, 14.0, Act::Url(ch.url.clone()));
+            }
+        }
+    }
+
+    ui.text("Latest Reels & Videos", a.cut_top(26.0), 13.0, 600, c.dim);
+    let posts = st.analytics.latest_posts(filter);
+    if posts.is_empty() {
+        ui.empty(rect(a.x, a.y + 16.0, a.w, 140.0), g::SPEED, "No recent posts yet", "Connect platforms or refresh in Analytics settings");
+        return;
+    }
+
+    let cols = match st.cfg.analytics.dashboard_size {
+        smooth_core::config::AnalyticsDashSize::Wide | smooth_core::config::AnalyticsDashSize::Full => 5,
+        _ => 4,
+    };
+    for row in posts.chunks(cols) {
+        let line = a.cut_top(204.0);
+        for (col_r, post) in line.columns(cols, 10.0).into_iter().zip(row.iter()) {
+            draw_reel_card(ui, rect(col_r.x, col_r.y, col_r.w, col_r.h - 10.0), post);
+        }
+    }
+}
+
 fn github(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let user = &st.cfg.feeds.github;
@@ -770,6 +1144,9 @@ pub fn body(ui: &mut Ui, w: &What) {
     }
     if *w == What::Widget(Island::Apps) {
         return more_apps(ui);
+    }
+    if *w == What::Widget(Island::Analytics) {
+        return analytics_body(ui);
     }
     if *w != What::Widget(Island::Wallpaper) {
         return;

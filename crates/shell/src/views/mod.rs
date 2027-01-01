@@ -36,6 +36,7 @@ pub mod topic {
     pub const SEARCH: u32 = 1 << 14;
     pub const LIMITS: u32 = 1 << 15;
     pub const GITHUB: u32 = 1 << 16;
+    pub const ANALYTICS: u32 = GITHUB;
     pub const SCREEN: u32 = 1 << 17;
     pub const WALL: u32 = 1 << 18;
     pub const EDIT: u32 = 1 << 19;
@@ -71,6 +72,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Update => tr("New version").into(),
         What::Quick(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
+        What::Analytics => "Creator Analytics".into(),
         What::Windows(id) => st.app_name(id),
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
@@ -108,6 +110,7 @@ pub fn topics(w: &What) -> u32 {
         What::Widget(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS | ICONS,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
+        What::Island(I::Analytics) | What::Widget(I::Analytics) | What::Analytics => ANALYTICS | ICONS | VIEW,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Widget(_) => VIEW,
@@ -224,6 +227,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Note => note::size(st, sh),
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(640.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
+        What::Analytics => widgets::analytics_dashboard_size(st, ctx),
         What::Welcome(_) => welcome::SIZE,
         What::Install(InstallStage::Ready) => welcome::INSTALL_READY,
         What::Install(InstallStage::Spinning) => welcome::INSTALL_SPIN,
@@ -281,6 +285,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.center(t, a.inset(6.0, 0.0), 12.5, 400, ui.c.text)
         }
         What::Settings(p) => settings::draw(ui, *p),
+        What::Analytics => widgets::draw_analytics_dashboard(ui),
         What::Welcome(n) => welcome::draw(ui, *n),
         What::Install(stage) => welcome::draw_install(ui, *stage),
     }
@@ -297,6 +302,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Clips => clips::body(ui),
         What::Quick(q) => quick::body(ui, *q),
         What::Settings(p) => settings::body(ui, *p),
+        What::Analytics => widgets::analytics_dashboard_body(ui),
         What::Update => update::body(ui),
         What::Menu(m) => menu::body(ui, m),
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::body(ui, w),

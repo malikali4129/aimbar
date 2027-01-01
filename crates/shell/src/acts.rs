@@ -291,6 +291,29 @@ impl App {
                 let link = self.link.clone();
                 util::thread("switch-user", move || link.send(jobs::Msg::UserSwitched(util::session::switch_to(id))));
             }
+            Act::RefreshAnalytics => self.after(Tick::Analytics, 0),
+            Act::AnalyticsTab(tab) => {
+                self.st.analytics_tab = tab;
+                self.dirty |= topic::ANALYTICS;
+            }
+            Act::ConnectTikTok => {
+                self.commit_field();
+                let key = self.st.cfg.analytics.tiktok_client_key.trim().to_string();
+                let secret = self.st.cfg.analytics.tiktok_client_secret.trim().to_string();
+                if key.is_empty() || secret.is_empty() {
+                    self.say("TikTok", "Enter Client Key and Client Secret first");
+                } else {
+                    self.st.tiktok_connecting = true;
+                    self.dirty |= topic::VIEW;
+                    jobs::connect_tiktok(&self.link, key, secret);
+                }
+            }
+            Act::DisconnectTikTok => {
+                crate::analytics::clear_tokens();
+                self.st.tiktok_connected = false;
+                self.dirty |= topic::ANALYTICS | topic::VIEW;
+                self.later(Tick::Analytics, 0);
+            }
             Act::Desktop(n) if n == self.st.desks.shown => self.at_desks(desks::task_view),
             Act::Desktop(n) => self.next_desk(n as isize - self.st.desks.shown as isize),
             Act::NewDesktop => self.at_desks(desks::add),
@@ -1098,7 +1121,17 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Words | Field::Engine | Field::Github => self.set_field(None),
+            Field::Name
+            | Field::Words
+            | Field::Engine
+            | Field::Github
+            | Field::YoutubeKey
+            | Field::YoutubeChannel
+            | Field::TiktokKey
+            | Field::TiktokSecret
+            | Field::MetaToken
+            | Field::MetaPageId
+            | Field::AnalyticsName => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -1121,6 +1154,13 @@ impl App {
                 let name = feeds::github_user(&t).to_string();
                 self.set(|c| c.feeds.github = name)
             }
+            Field::YoutubeKey => self.set(|c| c.analytics.youtube_key = t),
+            Field::YoutubeChannel => self.set(|c| c.analytics.youtube_channel = t),
+            Field::TiktokKey => self.set(|c| c.analytics.tiktok_client_key = t),
+            Field::TiktokSecret => self.set(|c| c.analytics.tiktok_client_secret = t),
+            Field::MetaToken => self.set(|c| c.analytics.meta_token = t),
+            Field::MetaPageId => self.set(|c| c.analytics.meta_page_id = t),
+            Field::AnalyticsName => self.set(|c| c.analytics.display_name = t),
             _ => {}
         }
     }

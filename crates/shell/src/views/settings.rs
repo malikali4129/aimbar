@@ -35,6 +35,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
         Page::Ai => (g::BOLT, tr("AI limits")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
+        Page::Analytics => (g::SPEED, "Analytics"),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
         Page::About => (g::INFO, tr("About")),
     }
@@ -328,6 +329,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Network => tr("Network"),
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
+        Island::Analytics => "Analytics",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
@@ -492,6 +494,16 @@ fn keys_of(p: Page) -> &'static [&'static str] {
         Page::Keys => &["general.win_key", "general.alt_tab", "general.media_keys", "general.clips_key", "general.search_key", "switcher.same_app"],
         Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.ask_claude", "ai.ask_codex", "ai.ask_antigravity", "ai.orca", "ai.number", "ai.both", "ai.count", "ai.detail", "ai.grouped", "ai.warn"],
         Page::Feeds => &["weather.units", "weather.air"],
+        Page::Analytics => &[
+            "analytics.poll_minutes",
+            "analytics.name_source",
+            "analytics.dp_source",
+            "analytics.popup_size",
+            "analytics.dashboard_size",
+            "analytics.bg_color",
+            "analytics.popup_opacity",
+            "analytics.dashboard_opacity",
+        ],
         Page::Privacy => &["feeds.clipboard", "feeds.skip_secrets", "feeds.forget_days", "feeds.remember"],
         Page::About => &["general.updates"],
     }
@@ -528,6 +540,7 @@ fn page_rows(l: &mut List, p: Page) {
         Page::Keys => keys(l),
         Page::Ai => ai(l),
         Page::Feeds => feeds(l),
+        Page::Analytics => analytics(l),
         Page::Privacy => privacy(l),
         Page::About => about(l),
     }
@@ -1406,6 +1419,101 @@ fn feeds(l: &mut List) {
     l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
 }
 
+fn analytics(l: &mut List) {
+    let st = l.ui.st;
+    let cfg = &st.cfg;
+    l.section("Creator Analytics");
+    let on = cfg.bar.zone(Island::Analytics).is_some();
+    let sub = l.room(Island::Analytics);
+    l.switch("Show Analytics island", sub, on, Act::Set(Rc::new(move |c| c.bar.put(Island::Analytics, (!on).then_some(Zone::Middle)))));
+    l.button("Full dashboard", "Open the full-size creator analytics view", "Open", Act::Open(What::Analytics));
+    l.pick(
+        "Background refresh",
+        "How often Aimbar polls connected platforms in the background",
+        picks!(cfg.analytics.poll_minutes, analytics.poll_minutes; "1 min" => 1, "5 min" => 5, "10 min" => 10, "15 min" => 15, "30 min" => 30, "1 hour" => 60, "Manual" => 0),
+    );
+
+    l.section("Profile header");
+    l.field("Display name", "Shown on the top card of the Analytics popup and dashboard", Field::AnalyticsName, st.user.as_str());
+    l.pick(
+        "Name source",
+        "Choose which name appears in the Analytics header",
+        picks!(cfg.analytics.name_source, analytics.name_source; "Auto" => AnalyticsNameSource::Auto, "Custom" => AnalyticsNameSource::Custom, "YT" => AnalyticsNameSource::YouTube, "TT" => AnalyticsNameSource::TikTok, "IG" => AnalyticsNameSource::Instagram, "FB" => AnalyticsNameSource::Facebook, "PC" => AnalyticsNameSource::Windows),
+    );
+    l.pick(
+        "Profile picture (DP)",
+        "Choose which platform supplies the circular profile photo",
+        picks!(cfg.analytics.dp_source, analytics.dp_source; "Auto" => AnalyticsSource::Auto, "YT" => AnalyticsSource::YouTube, "TT" => AnalyticsSource::TikTok, "IG" => AnalyticsSource::Instagram, "FB" => AnalyticsSource::Facebook, "PC" => AnalyticsSource::Windows),
+    );
+
+    l.section("Appearance");
+    l.pick(
+        "Pill popup size",
+        "",
+        picks!(cfg.analytics.popup_size, analytics.popup_size; "Small" => AnalyticsPopupSize::Small, "Normal" => AnalyticsPopupSize::Normal, "Large" => AnalyticsPopupSize::Large),
+    );
+    l.pick(
+        "Full dashboard size",
+        "",
+        picks!(cfg.analytics.dashboard_size, analytics.dashboard_size; "Compact" => AnalyticsDashSize::Compact, "Normal" => AnalyticsDashSize::Normal, "Wide" => AnalyticsDashSize::Wide, "Full" => AnalyticsDashSize::Full),
+    );
+    l.amount("Popup opacity", &format!("{}%", cfg.analytics.popup_opacity), cfg.analytics.popup_opacity as f32 / 100.0, Slide::AnalyticsOpacity);
+    l.amount("Dashboard opacity", &format!("{}%", cfg.analytics.dashboard_opacity), cfg.analytics.dashboard_opacity as f32 / 100.0, Slide::DashboardOpacity);
+    analytics_bg(l);
+
+    l.section("Connected accounts");
+    l.field("YouTube channel", "Your @handle or Channel ID", Field::YoutubeChannel, "@yourchannel");
+    l.field("YouTube API key", "Google Cloud YouTube Data API v3 key", Field::YoutubeKey, "AIza…");
+    l.field("TikTok Client Key", "From TikTok Developer Sandbox", Field::TiktokKey, "sbaw…");
+    l.field("TikTok Client Secret", "Stored locally on your PC", Field::TiktokSecret, "Client secret");
+    let tt_status = if st.tiktok_connecting {
+        "Finish sign-in in your browser…"
+    } else if st.tiktok_connected {
+        "Connected via TikTok Sandbox OAuth"
+    } else {
+        "1-click sign-in via localhost callback"
+    };
+    let tt_btn = if st.tiktok_connecting {
+        "Waiting…"
+    } else if st.tiktok_connected {
+        "Reconnect"
+    } else {
+        "Connect"
+    };
+    l.button("TikTok account", tt_status, tt_btn, Act::ConnectTikTok);
+    if st.tiktok_connected {
+        l.button("Sign out of TikTok", "Removes saved TikTok tokens from this PC", "Disconnect", Act::DisconnectTikTok);
+    }
+    l.field("Meta Page Token", "Optional: Facebook Page & Instagram Reels", Field::MetaToken, "EAAG…");
+    l.field("Facebook Page ID", "Optional: leave blank for auto-detect", Field::MetaPageId, "123456789");
+    l.button("Analytics data", if st.analytics_busy { "Refreshing…" } else { "Fetch latest stats and Reels thumbnails now" }, "Refresh now", Act::RefreshAnalytics);
+}
+
+fn analytics_bg(l: &mut List) {
+    let st = l.ui.st;
+    let cur = st.cfg.analytics.bg_color.clone();
+    let Some(q) = l.row("Custom background", "Glass uses your Aimbar theme, or pick a tinted backdrop", 240.0) else { return };
+    let c = l.ui.c;
+    let choices = ["", "#0B0F1A", "#0F172A", "#1E0B14", "#09201A", "#1B102E", "#1C1917", "#050507"];
+    let mut x = q.right();
+    for hex in choices.iter().rev() {
+        let r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
+        x -= 29.0;
+        let col = smooth_core::color::Color::parse(hex).unwrap_or(c.solid);
+        l.ui.p.circle(r.cx(), r.cy(), 10.0, col);
+        l.ui.p.ring(r.cx(), r.cy(), 9.6, 1.0, 1.0, c.faint.alpha(0.6), c.faint.alpha(0.6));
+        if hex.is_empty() {
+            l.ui.center("G", r, 11.0, 600, c.text);
+        }
+        if hex.eq_ignore_ascii_case(&cur) {
+            l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.accent, c.accent);
+        }
+        let v = hex.to_string();
+        let name = if hex.is_empty() { "Glass" } else { *hex };
+        l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.analytics.bg_color = v.clone()))).role = Role::Radio(hex.eq_ignore_ascii_case(&cur));
+    }
+}
+
 fn privacy(l: &mut List) {
     let st = l.ui.st;
     let cfg = &st.cfg;
@@ -1534,6 +1642,13 @@ mod tests {
             "feeds.calendars",
             "ai.sources",
             "ai.accounts",
+            "analytics.youtube_key",
+            "analytics.youtube_channel",
+            "analytics.tiktok_client_key",
+            "analytics.tiktok_client_secret",
+            "analytics.meta_token",
+            "analytics.meta_page_id",
+            "analytics.display_name",
         ];
         let on_pages = reset(Page::About).1;
         let mut all: Vec<&str> = on_pages.iter().chain(&stays).copied().collect();
